@@ -110,7 +110,23 @@ export async function fetchFullArticle(article, options = {}) {
     }
   }
 
-  // Tier 2: Jina Reader (fast, CORS-enabled, handles JS-rendered & Cloudflare-guarded sites)
+  // Tier 2a: Jina Reader HTML (X-Return-Format: html) + Readability DOM extraction
+  // Preserves embedded X/Twitter videos, YouTube/Vimeo/Bilibili iframes, <video>, and original formatting!
+  if (!extractedHtml) {
+    try {
+      const rawHtml = await fetchHtmlViaJinaReader(article.link, timeoutMs, signal);
+      const candidate = extractMainContentFromHtml(rawHtml, article.link);
+      if (candidate && getPlainLength(candidate) >= 180) {
+        extractedHtml = candidate;
+        source = 'jina-html';
+      }
+    } catch (err) {
+      if (err.name === 'AbortError' && signal && signal.aborted) throw err;
+      // Fall through cleanly to Jina Markdown
+    }
+  }
+
+  // Tier 2b: Jina Reader Markdown fallback (handles edge sites whose DOM doesn't score well in Readability)
   if (!extractedHtml) {
     try {
       const mdHtml = await fetchViaJinaReader(article.link, timeoutMs, signal);
@@ -244,7 +260,37 @@ function cleanWordPressHtml(rawHtml, pageUrl) {
   return sanitizeArticleHtml(root.innerHTML, pageUrl);
 }
 
-// ---------------- Tier 2: Jina Reader (Markdown -> Clean HTML) ----------------
+// ---------------- Tier 2: Jina Reader (HTML + Markdown) ----------------
+
+async function fetchHtmlViaJinaReader(pageUrl, timeoutMs = 15000, externalSignal = null) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    externalSignal.addEventListener('abort', onAbort, { once: true });
+  }
+
+  try {
+    const url = `https://r.jina.ai/${pageUrl}`;
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'X-Return-Format': 'html',
+      },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const html = await res.text();
+    if (!html || html.trim().length < 300) throw new Error('HTML 內容過短');
+    return html;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener('abort', onAbort);
+  }
+}
 
 async function fetchViaJinaReader(pageUrl, timeoutMs = 15000, externalSignal = null) {
   const controller = new AbortController();
@@ -485,18 +531,24 @@ function extractMainContentFromHtml(rawHtml, pageUrl) {
     }
   });
 
-  // Remove obvious non-content chrome
+  // Remove obvious non-content chrome (keep <iframe> so safe video/X embeds survive into sanitizer!)
   doc
     .querySelectorAll(
-      'script, style, link, meta, svg, canvas, iframe, form, nav, footer, aside, button, input, select, textarea, [aria-hidden="true"], [role="navigation"], [role="banner"], [role="contentinfo"], [role="complementary"]'
+      'script, style, link, meta, svg, canvas, form, nav, footer, aside, button, input, select, textarea, [aria-hidden="true"], [role="navigation"], [role="banner"], [role="contentinfo"], [role="complementary"]'
     )
     .forEach((el) => el.remove());
 
-  // Strip noise blocks by class/id pattern (skipping body/html/main/article and containers wrapping them)
+  // Strip noise blocks by class/id pattern (never remove containers wrapping main/article or real embeds!)
   doc.querySelectorAll('div, section, ul, ol, header, p').forEach((el) => {
     const tag = el.tagName.toLowerCase();
     if (tag === 'article' || tag === 'main' || tag === 'body') return;
-    if (el.querySelector('article, main')) return;
+    if (
+      el.querySelector(
+        'article, main, iframe[data-tweet-id], iframe[src*="twitter.com"], iframe[src*="youtube"], iframe[src*="vimeo"], iframe[src*="bilibili"], blockquote.twitter-tweet, video'
+      )
+    ) {
+      return;
+    }
     const ident = `${el.className || ''} ${el.id || ''}`;
     if (!ident.trim()) return;
     if (NEGATIVE_RE.test(ident) && !POSITIVE_RE.test(ident)) {

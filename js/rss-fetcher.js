@@ -401,12 +401,156 @@ const ALLOWED_TAGS = new Set([
   'strong', 'b', 'em', 'i', 'u', 's', 'del', 'ins', 'mark', 'sub', 'sup', 'small',
   'a', 'img', 'figure', 'figcaption', 'picture', 'source',
   'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption',
-  'div', 'section', 'article', 'span', 'details', 'summary', 'video', 'audio',
+  'div', 'section', 'article', 'span', 'details', 'summary', 'video', 'audio', 'iframe',
 ]);
 
 const DROP_WITH_CONTENT_TAGS = new Set([
-  'script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'textarea', 'select', 'noscript', 'svg',
+  'script', 'style', 'object', 'embed', 'form', 'input', 'button', 'textarea', 'select', 'noscript', 'svg',
 ]);
+
+const SAFE_EMBED_HOSTS = [
+  /(?:^|\.)youtube\.com$/i,
+  /(?:^|\.)youtube-nocookie\.com$/i,
+  /^player\.vimeo\.com$/i,
+  /^player\.bilibili\.com$/i,
+  /(?:^|\.)tiktok\.com$/i,
+  /(?:^|\.)instagram\.com$/i,
+  /(?:^|\.)threads\.(?:net|com)$/i,
+  /^embed\.reddit\.com$/i,
+  /(?:^|\.)redditmedia\.com$/i,
+  /^open\.spotify\.com$/i,
+  /^embed\.music\.apple\.com$/i,
+  /^w\.soundcloud\.com$/i,
+  /(?:^|\.)codepen\.io$/i,
+  /(?:^|\.)codesandbox\.io$/i,
+  /(?:^|\.)stackblitz\.com$/i,
+  /(?:^|\.)jsfiddle\.net$/i,
+  /^store\.steampowered\.com$/i,
+  /(?:^|\.)facebook\.com$/i,
+  /^player\.twitch\.tv$/i,
+  /(?:^|\.)dailymotion\.com$/i,
+  /(?:^|\.)streamable\.com$/i,
+  /(?:^|\.)loom\.com$/i,
+];
+
+const VIDEO_EMBED_HOSTS = [
+  /youtube/i,
+  /vimeo/i,
+  /bilibili/i,
+  /twitch/i,
+  /dailymotion/i,
+  /streamable/i,
+  /loom/i,
+];
+
+const INTERNAL_SAFE_CLASSES = new Set(['embed-tweet', 'embed-video', 'embed-frame', 'embed-fallback']);
+
+function extractTweetIdFromNode(el) {
+  const directId = el.getAttribute('data-tweet-id');
+  if (directId && /^\d{10,22}$/.test(directId.trim())) return directId.trim();
+
+  const src = el.getAttribute('src') || '';
+  if (/(?:platform\.(?:twitter|x)\.com|twitframe\.com)/i.test(src)) {
+    const idMatch = src.match(/[?&]id=(\d{10,22})/i) || src.match(/status(?:es)?(?:%2F|\/)(\d{10,22})/i);
+    if (idMatch) return idMatch[1];
+  }
+
+  const links = el.querySelectorAll ? Array.from(el.querySelectorAll('a[href]')) : [];
+  for (const a of links) {
+    const href = a.getAttribute('href') || '';
+    const m = href.match(/(?:x\.com|twitter\.com)\/[^/\s]+\/status(?:es)?\/(\d{10,22})/i);
+    if (m) return m[1];
+  }
+  return '';
+}
+
+function isSafeEmbedIframeSrc(src) {
+  if (!src) return false;
+  try {
+    const u = new URL(src);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    return SAFE_EMBED_HOSTS.some((re) => re.test(u.hostname));
+  } catch {
+    return false;
+  }
+}
+
+function normalizeEmbedsInRoot(root, doc, baseUrl) {
+  // 1. Normalize X / Twitter iframes (e.g. rendered by Jina HTML) and twitter-tweet blockquotes
+  const tweetNodes = Array.from(
+    root.querySelectorAll(
+      'iframe[data-tweet-id], iframe[src*="platform.twitter.com"], iframe[src*="platform.x.com"], blockquote.twitter-tweet, blockquote.twitter-video, .twitter-tweet'
+    )
+  );
+  const seenTweetIds = new Set();
+  for (const el of tweetNodes) {
+    if (!el.isConnected) continue;
+    const tweetId = extractTweetIdFromNode(el);
+    if (!tweetId) continue;
+    if (seenTweetIds.has(tweetId)) {
+      el.remove();
+      continue;
+    }
+    seenTweetIds.add(tweetId);
+    const placeholder = doc.createElement('div');
+    placeholder.setAttribute('class', 'embed-tweet');
+    placeholder.setAttribute('data-tweet-id', tweetId);
+    const fallbackText =
+      el.tagName.toLowerCase() === 'blockquote'
+        ? (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 260)
+        : '';
+    placeholder.innerHTML =
+      `<a class="embed-fallback" href="https://x.com/i/status/${tweetId}" target="_blank" rel="noopener noreferrer">` +
+      `${fallbackText ? `<span>${fallbackText.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</span>` : ''}` +
+      `<strong>前往 X (Twitter) 觀看貼文／影片 ↗</strong></a>`;
+    el.replaceWith(placeholder);
+  }
+
+  // 2. Also catch plain <blockquote> containing a tweet status link (when class was stripped)
+  for (const bq of Array.from(root.querySelectorAll('blockquote'))) {
+    if (!bq.isConnected || bq.closest('.embed-tweet')) continue;
+    const tweetId = extractTweetIdFromNode(bq);
+    if (!tweetId || seenTweetIds.has(tweetId)) continue;
+    seenTweetIds.add(tweetId);
+    const placeholder = doc.createElement('div');
+    placeholder.setAttribute('class', 'embed-tweet');
+    placeholder.setAttribute('data-tweet-id', tweetId);
+    const fallbackText = (bq.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 260);
+    placeholder.innerHTML =
+      `<a class="embed-fallback" href="https://x.com/i/status/${tweetId}" target="_blank" rel="noopener noreferrer">` +
+      `${fallbackText ? `<span>${fallbackText.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</span>` : ''}` +
+      `<strong>前往 X (Twitter) 觀看貼文／影片 ↗</strong></a>`;
+    bq.replaceWith(placeholder);
+  }
+
+  // 3. Normalize safe <iframe> embeds (YouTube, Vimeo, Bilibili, CodePen, Steam, etc.)
+  for (const iframe of Array.from(root.querySelectorAll('iframe'))) {
+    const rawSrc =
+      iframe.getAttribute('src') ||
+      iframe.getAttribute('data-src') ||
+      iframe.getAttribute('data-lazy-src') ||
+      '';
+    const src = resolveUrl(rawSrc, baseUrl);
+    if (!isSafeEmbedIframeSrc(src)) {
+      iframe.remove();
+      continue;
+    }
+    const cleanIframe = doc.createElement('iframe');
+    cleanIframe.setAttribute('src', src.replace(/^http:\/\//i, 'https://'));
+    cleanIframe.setAttribute('loading', 'lazy');
+    cleanIframe.setAttribute('allowfullscreen', '');
+    cleanIframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+    cleanIframe.setAttribute(
+      'allow',
+      'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share'
+    );
+    const wrapper = doc.createElement('div');
+    const isVideo = VIDEO_EMBED_HOSTS.some((re) => re.test(src));
+    wrapper.setAttribute('class', isVideo ? 'embed-video' : 'embed-frame');
+    wrapper.appendChild(cleanIframe);
+    iframe.replaceWith(wrapper);
+  }
+}
 
 export function sanitizeArticleHtml(html, baseUrl = '') {
   if (!html) return '';
@@ -414,6 +558,9 @@ export function sanitizeArticleHtml(html, baseUrl = '') {
   const doc = parser.parseFromString(`<div>${html}</div>`, 'text/html');
   const root = doc.body.firstElementChild;
   if (!root) return '';
+
+  // Normalize X/Twitter & safe video/widget iframes before stripping classes/unsafe tags
+  normalizeEmbedsInRoot(root, doc, baseUrl);
 
   function cleanNode(node) {
     const children = Array.from(node.childNodes);
@@ -444,8 +591,20 @@ export function sanitizeArticleHtml(html, baseUrl = '') {
       for (const attr of Array.from(child.attributes)) {
         const name = attr.name.toLowerCase();
         const val = attr.value.trim();
-        if (name.startsWith('on') || name === 'style' || name === 'class' || name === 'id') {
+        if (name.startsWith('on') || name === 'style' || name === 'id') {
           child.removeAttribute(attr.name);
+          continue;
+        }
+        if (name === 'class') {
+          const kept = val
+            .split(/\s+/)
+            .filter((c) => INTERNAL_SAFE_CLASSES.has(c))
+            .join(' ');
+          if (kept) child.setAttribute('class', kept);
+          else child.removeAttribute('class');
+          continue;
+        }
+        if (name === 'data-tweet-id' && /^\d{10,22}$/.test(val)) {
           continue;
         }
         if (tag === 'a' && name === 'href') {
@@ -453,6 +612,15 @@ export function sanitizeArticleHtml(html, baseUrl = '') {
             child.removeAttribute('href');
           } else {
             child.setAttribute('href', resolveUrl(val, baseUrl));
+          }
+          continue;
+        }
+        if (tag === 'iframe' && name === 'src') {
+          const resolved = resolveUrl(val, baseUrl);
+          if (!isSafeEmbedIframeSrc(resolved)) {
+            child.remove();
+          } else {
+            child.setAttribute('src', resolved.replace(/^http:\/\//i, 'https://'));
           }
           continue;
         }
@@ -471,15 +639,27 @@ export function sanitizeArticleHtml(html, baseUrl = '') {
           child.removeAttribute(attr.name);
           continue;
         }
-        const safeAttrs = new Set(['alt', 'title', 'width', 'height', 'colspan', 'rowspan', 'controls', 'type']);
+        const safeAttrs = new Set([
+          'alt', 'title', 'width', 'height', 'colspan', 'rowspan',
+          'controls', 'playsinline', 'poster', 'preload', 'type',
+          'allow', 'allowfullscreen', 'loading', 'referrerpolicy',
+        ]);
         if (!safeAttrs.has(name)) {
           child.removeAttribute(attr.name);
         }
       }
 
+      if (!child.isConnected) continue;
+
       if (tag === 'a' && child.hasAttribute('href')) {
         child.setAttribute('target', '_blank');
         child.setAttribute('rel', 'noopener noreferrer');
+      }
+
+      if (tag === 'video') {
+        child.setAttribute('controls', '');
+        child.setAttribute('playsinline', '');
+        child.setAttribute('preload', 'metadata');
       }
 
       if (tag === 'img') {

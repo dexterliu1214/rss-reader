@@ -782,6 +782,9 @@ function renderCurrentArticleBody(article) {
     });
   }
 
+  // Hydrate embedded X/Twitter tweets & media widgets
+  hydrateEmbeds(dom.readerBody);
+
   // Badges
   dom.readerFulltextBadge.classList.toggle('hidden', !state.isShowingFullText);
   dom.readerS2tBadge.classList.toggle('hidden', !(titleWasConverted || bodyWasConverted));
@@ -901,7 +904,7 @@ async function loadFullTextForArticle(article, { silent = false, afterMode = nul
           ? '已從快取載入完整內容'
           : result.source === 'wordpress-api'
           ? '已直接載入原站完整內容'
-          : result.source === 'jina-reader'
+          : result.source === 'jina-html' || result.source === 'jina-reader'
           ? '已透過 Jina Reader 擷取完整內容'
           : '已成功載入完整內容';
       showToast(sourceLabel, 'success');
@@ -1773,6 +1776,87 @@ function bindEvents() {
 
   // Draggable pane width resizers
   setupPaneResizers();
+}
+
+// ==================== EMBED HYDRATION (X/Twitter, etc.) ====================
+
+let twitterWidgetsPromise = null;
+
+function loadTwitterWidgetsScript() {
+  if (window.twttr && window.twttr.widgets) {
+    return Promise.resolve(window.twttr);
+  }
+  if (twitterWidgetsPromise) return twitterWidgetsPromise;
+
+  twitterWidgetsPromise = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://platform.twitter.com/widgets.js';
+    script.async = true;
+    script.charset = 'utf-8';
+    script.onload = () => {
+      if (window.twttr && window.twttr.ready) {
+        window.twttr.ready(() => resolve(window.twttr));
+      } else if (window.twttr && window.twttr.widgets) {
+        resolve(window.twttr);
+      } else {
+        reject(new Error('twttr.widgets unavailable'));
+      }
+    };
+    script.onerror = () => {
+      twitterWidgetsPromise = null;
+      reject(new Error('Failed to load Twitter widgets.js'));
+    };
+    document.head.appendChild(script);
+  });
+
+  return twitterWidgetsPromise;
+}
+
+function isEffectiveDarkTheme() {
+  const t = state.settings?.theme || 'auto';
+  if (t === 'dark') return true;
+  if (t === 'light' || t === 'sepia') return false;
+  return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+}
+
+function hydrateEmbeds(container) {
+  if (!container) return;
+  const tweetSlots = Array.from(container.querySelectorAll('.embed-tweet[data-tweet-id]'));
+  if (tweetSlots.length === 0) return;
+
+  const tweetTheme = isEffectiveDarkTheme() ? 'dark' : 'light';
+
+  loadTwitterWidgetsScript()
+    .then((twttr) => {
+      tweetSlots.forEach((slot) => {
+        if (!slot.isConnected) return;
+        const tweetId = slot.getAttribute('data-tweet-id');
+        if (!tweetId) return;
+        const mount = document.createElement('div');
+        mount.className = 'embed-tweet-mount';
+        slot.appendChild(mount);
+        twttr.widgets
+          .createTweet(tweetId, mount, {
+            theme: tweetTheme,
+            dnt: true,
+            align: 'center',
+          })
+          .then((iframeEl) => {
+            if (iframeEl) {
+              // Remove fallback card once official X/Twitter embed finishes rendering
+              slot.querySelector('.embed-fallback')?.remove();
+            } else {
+              mount.remove();
+            }
+          })
+          .catch(() => {
+            mount.remove();
+          });
+      });
+    })
+    .catch(() => {
+      // Ad-blocker or network blocked platform.twitter.com — fallback card remains cleanly clickable!
+    });
 }
 
 // ==================== UI UTILITIES ====================

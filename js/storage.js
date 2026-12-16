@@ -213,7 +213,7 @@ export async function setTranslationCache(key, value) {
   }
 }
 
-const FULLTEXT_CACHE_VERSION = 2;
+const FULLTEXT_CACHE_VERSION = 3;
 
 export async function getFullTextCache(articleId) {
   try {

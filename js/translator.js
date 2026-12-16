@@ -407,7 +407,7 @@ const TRANSLATABLE_SELECTOR = 'p, h1, h2, h3, h4, h5, h6, li, blockquote, figcap
 function collectTranslatableBlocks(container) {
   const candidates = Array.from(container.querySelectorAll(TRANSLATABLE_SELECTOR));
   return candidates.filter((el) => {
-    if (el.closest('pre, code, .bilingual-trans')) return false;
+    if (el.closest('pre, code, .bilingual-trans, .embed-tweet, .embed-video, .embed-frame')) return false;
     if (el.classList.contains('bilingual-trans')) return false;
     // Skip if it contains nested translatable block elements (e.g., <li><p>...</p></li> or <blockquote><p>...</p></blockquote>)
     if (el.querySelector('p, h1, h2, h3, h4, h5, h6, li, blockquote')) return false;
