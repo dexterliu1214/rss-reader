@@ -714,6 +714,15 @@ function renderCurrentArticleBody(article) {
   dom.readerBody.setAttribute('lang', langAttr);
   dom.readerBody.innerHTML = htmlToShow;
 
+  // Enforce opening every hyperlink in a new tab (also covers already-cached IndexedDB articles)
+  dom.readerBody.querySelectorAll('a[href]').forEach((a) => {
+    const href = (a.getAttribute('href') || '').trim();
+    if (href && !href.startsWith('#')) {
+      a.setAttribute('target', '_blank');
+      a.setAttribute('rel', 'noopener noreferrer');
+    }
+  });
+
   // Full-text button state & excerpt banner
   updateFullTextButtonUI();
   const showExcerptPrompt = !state.isShowingFullText && isLikelyExcerpt(article);
@@ -1609,6 +1618,16 @@ function bindEvents() {
     overlay.addEventListener('click', (e) => {
       if (e.target === overlay) overlay.classList.add('hidden');
     });
+  });
+
+  // Safeguard: guarantee all non-hash hyperlinks inside the reader body open in a new tab
+  dom.readerBody.addEventListener('click', (e) => {
+    const link = e.target.closest('a[href]');
+    if (!link) return;
+    const href = (link.getAttribute('href') || '').trim();
+    if (!href || href.startsWith('#')) return;
+    link.setAttribute('target', '_blank');
+    link.setAttribute('rel', 'noopener noreferrer');
   });
 
   // Global keyboard shortcuts

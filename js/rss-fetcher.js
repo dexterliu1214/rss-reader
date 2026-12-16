@@ -453,8 +453,6 @@ export function sanitizeArticleHtml(html, baseUrl = '') {
             child.removeAttribute('href');
           } else {
             child.setAttribute('href', resolveUrl(val, baseUrl));
-            child.setAttribute('target', '_blank');
-            child.setAttribute('rel', 'noopener noreferrer');
           }
           continue;
         }
@@ -477,6 +475,11 @@ export function sanitizeArticleHtml(html, baseUrl = '') {
         if (!safeAttrs.has(name)) {
           child.removeAttribute(attr.name);
         }
+      }
+
+      if (tag === 'a' && child.hasAttribute('href')) {
+        child.setAttribute('target', '_blank');
+        child.setAttribute('rel', 'noopener noreferrer');
       }
 
       if (tag === 'img') {
