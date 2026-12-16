@@ -45,7 +45,7 @@ const state = {
   feedErrors: new Map(), // feedId -> error string
   feedCursors: new Map(), // feedId -> older-articles pagination cursor
   isLoadingOlder: false,
-  lastAutoLoadAt: 0,
+  suppressScrollUntil: 0,
   autoLoadPausedKeys: new Set(), // pauses auto-scroll retry after 429/error until manual click
   readIds: new Set(),
   starredIds: new Set(),
@@ -505,6 +505,7 @@ function renderSidebar() {
         }
         state.activeView = 'feed';
         state.activeFeedId = feed.id;
+        dom.articleList.scrollTop = 0;
         closeMobileSidebar();
         renderSidebar();
         renderArticleList();
@@ -671,10 +672,37 @@ function renderListLoadMoreFooter() {
   }
 
   dom.articleList.appendChild(footer);
+  observeLoadMoreFooter(footer);
 }
 
-function handleArticleListScroll() {
+let loadMoreObserver = null;
+
+function observeLoadMoreFooter(footerEl) {
+  if (loadMoreObserver) {
+    loadMoreObserver.disconnect();
+    loadMoreObserver = null;
+  }
+  if (!footerEl || typeof IntersectionObserver === 'undefined') return;
+  loadMoreObserver = new IntersectionObserver(
+    (entries) => {
+      if (!entries[0]?.isIntersecting) return;
+      // Only auto-trigger via observer when the list is actually scrolled down
+      if (dom.articleList.scrollTop > 0) {
+        maybeTriggerInfiniteScroll();
+      }
+    },
+    {
+      root: dom.articleList,
+      rootMargin: '0px 0px 180px 0px',
+      threshold: 0,
+    }
+  );
+  loadMoreObserver.observe(footerEl);
+}
+
+function maybeTriggerInfiniteScroll({ allowAtTop = false } = {}) {
   if (state.isLoadingOlder || state.isSyncing) return;
+  if (Date.now() < state.suppressScrollUntil) return;
   if (
     state.feeds.length === 0 ||
     state.activeView === 'starred' ||
@@ -685,28 +713,33 @@ function handleArticleListScroll() {
   }
 
   const el = dom.articleList;
-  // Only trigger after user actually scrolled down near the bottom (prevents eager auto-fetch on tiny lists)
-  if (el.scrollTop < 24 || el.scrollHeight <= el.clientHeight + 24) return;
   const distanceToBottom = el.scrollHeight - (el.scrollTop + el.clientHeight);
-  if (distanceToBottom > 140) return;
-
-  // Cooldown to avoid back-to-back triggers before layout settles
-  const now = Date.now();
-  if (now - state.lastAutoLoadAt < 1800) return;
+  if (distanceToBottom > 180) return;
+  // On passive scroll events, require at least 1px of scroll unless user explicitly wheeled down at bottom
+  if (!allowAtTop && el.scrollTop <= 0 && el.scrollHeight > el.clientHeight + 2) return;
 
   if (state.activeView === 'feed' && state.activeFeedId) {
     const feed = state.feeds.find((f) => f.id === state.activeFeedId);
     if (!feed) return;
     if (state.feedCursors.get(feed.id)?.exhausted) return;
     if (state.autoLoadPausedKeys.has(feed.id)) return;
-    state.lastAutoLoadAt = now;
     loadOlderForSingleFeed(feed, { fromScroll: true });
   } else {
     if (state.autoLoadPausedKeys.has('__all__')) return;
     const remaining = state.feeds.filter((f) => !state.feedCursors.get(f.id)?.exhausted);
     if (remaining.length === 0) return;
-    state.lastAutoLoadAt = now;
     loadOlderForAllFeeds({ fromScroll: true });
+  }
+}
+
+function handleArticleListScroll() {
+  maybeTriggerInfiniteScroll({ allowAtTop: false });
+}
+
+function handleArticleListWheel(e) {
+  // If user actively scrolls downward while already near/at the bottom (including short 5-10 item lists with no scrollbar!)
+  if (e.deltaY > 12) {
+    maybeTriggerInfiniteScroll({ allowAtTop: true });
   }
 }
 
@@ -714,6 +747,7 @@ async function loadOlderForSingleFeed(feed, { fromScroll = false } = {}) {
   if (state.isLoadingOlder) return;
   const prevScroll = dom.articleList.scrollTop;
   state.isLoadingOlder = true;
+  state.suppressScrollUntil = Date.now() + 180;
   renderArticleList();
   dom.articleList.scrollTop = prevScroll;
 
@@ -741,7 +775,7 @@ async function loadOlderForSingleFeed(feed, { fromScroll = false } = {}) {
     showToast(`載入更早文章失敗：${err.message}`, 'error');
   } finally {
     state.isLoadingOlder = false;
-    state.lastAutoLoadAt = Date.now();
+    state.suppressScrollUntil = Date.now() + 220;
     renderSidebar();
     renderArticleList();
     dom.articleList.scrollTop = prevScroll;
@@ -755,6 +789,7 @@ async function loadOlderForAllFeeds({ fromScroll = false } = {}) {
 
   const prevScroll = dom.articleList.scrollTop;
   state.isLoadingOlder = true;
+  state.suppressScrollUntil = Date.now() + 180;
   renderArticleList();
   dom.articleList.scrollTop = prevScroll;
   dom.syncBar.classList.remove('hidden');
@@ -816,7 +851,7 @@ async function loadOlderForAllFeeds({ fromScroll = false } = {}) {
     }
   } finally {
     state.isLoadingOlder = false;
-    state.lastAutoLoadAt = Date.now();
+    state.suppressScrollUntil = Date.now() + 220;
     renderSidebar();
     renderArticleList();
     dom.articleList.scrollTop = prevScroll;
@@ -1662,6 +1697,7 @@ function bindEvents() {
     btn.addEventListener('click', () => {
       state.activeView = btn.dataset.view;
       state.activeFeedId = null;
+      dom.articleList.scrollTop = 0;
       closeMobileSidebar();
       renderSidebar();
       renderArticleList();
@@ -1872,8 +1908,9 @@ function bindEvents() {
     });
   });
 
-  // Infinite scroll on article list
+  // Infinite scroll on article list (scroll + IntersectionObserver + downward wheel at bottom)
   dom.articleList.addEventListener('scroll', handleArticleListScroll, { passive: true });
+  dom.articleList.addEventListener('wheel', handleArticleListWheel, { passive: true });
 
   // Safeguard: guarantee all non-hash hyperlinks inside the reader body open in a new tab
   dom.readerBody.addEventListener('click', (e) => {
