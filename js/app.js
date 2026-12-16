@@ -102,7 +102,6 @@ const dom = {
   btnShortcuts: $('btn-shortcuts'),
 
   btnMobileMenu: $('btn-mobile-menu'),
-  btnToggleSidebar: $('btn-toggle-sidebar'),
   btnMobileBack: $('btn-mobile-back'),
   listHeading: $('list-heading'),
   listSubtitle: $('list-subtitle'),
@@ -1234,7 +1233,7 @@ function clampPaneWidths(sidebarW, listW) {
   const vw = window.innerWidth || 1280;
   const minReader = 320;
   const clampedSidebar = Math.round(Math.max(180, Math.min(440, sidebarW)));
-  const effectiveSidebar = state.settings?.sidebarCollapsed ? 0 : clampedSidebar;
+  const effectiveSidebar = state.settings?.sidebarCollapsed ? 56 : clampedSidebar;
   const maxListAllowed = Math.max(240, Math.min(640, vw - effectiveSidebar - minReader));
   const clampedList = Math.round(Math.max(240, Math.min(maxListAllowed, listW)));
   return { sidebarW: clampedSidebar, listW: clampedList };
@@ -1243,9 +1242,9 @@ function clampPaneWidths(sidebarW, listW) {
 function applyPaneWidths() {
   const collapsed = Boolean(state.settings?.sidebarCollapsed);
   dom.app.classList.toggle('sidebar-collapsed', collapsed);
-  if (dom.btnToggleSidebar) {
-    dom.btnToggleSidebar.classList.toggle('active', !collapsed);
-    dom.btnToggleSidebar.title = collapsed ? '顯示側邊欄 ([)' : '隱藏側邊欄 ([)';
+  if (dom.btnCollapseSidebar) {
+    dom.btnCollapseSidebar.classList.toggle('active', collapsed);
+    dom.btnCollapseSidebar.title = collapsed ? '展開側邊欄 ([)' : '收合為圖示列 ([)';
   }
   const { sidebarW, listW } = clampPaneWidths(
     state.settings.sidebarWidth || 256,
@@ -1669,8 +1668,7 @@ function bindEvents() {
     applyAppearanceSettings();
   });
 
-  // Desktop sidebar collapse/expand toggles
-  dom.btnToggleSidebar?.addEventListener('click', toggleSidebarCollapsed);
+  // Desktop sidebar collapse/expand toggle (icon rail)
   dom.btnCollapseSidebar?.addEventListener('click', toggleSidebarCollapsed);
 
   // Mobile navigation

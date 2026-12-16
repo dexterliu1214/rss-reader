@@ -214,12 +214,90 @@ a {
 
 @media (min-width: 821px) {
   .app-shell.sidebar-collapsed {
-    grid-template-columns: var(--list-width) 0px minmax(0, 1fr);
+    grid-template-columns: 56px 0px var(--list-width) 0px minmax(0, 1fr);
   }
 
-  .app-shell.sidebar-collapsed .sidebar,
   .app-shell.sidebar-collapsed #resizer-sidebar {
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .app-shell.sidebar-collapsed .sidebar-header {
+    height: auto;
+    padding: 10px 0 8px;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .app-shell.sidebar-collapsed .brand {
     display: none;
+  }
+
+  .app-shell.sidebar-collapsed .sidebar-header-actions {
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .app-shell.sidebar-collapsed .sidebar-scroll {
+    padding: 8px 6px;
+  }
+
+  .app-shell.sidebar-collapsed .nav-item {
+    justify-content: center;
+    padding: 8px;
+    position: relative;
+  }
+
+  .app-shell.sidebar-collapsed .nav-item-left span,
+  .app-shell.sidebar-collapsed .nav-item .badge,
+  .app-shell.sidebar-collapsed .feeds-section-header,
+  .app-shell.sidebar-collapsed .cat-header,
+  .app-shell.sidebar-collapsed .feed-name,
+  .app-shell.sidebar-collapsed .feed-lang-tag,
+  .app-shell.sidebar-collapsed .feed-item-right,
+  .app-shell.sidebar-collapsed .sidebar-empty-hint {
+    display: none;
+  }
+
+  .app-shell.sidebar-collapsed .cat-group.collapsed .cat-feeds {
+    display: block;
+  }
+
+  .app-shell.sidebar-collapsed .cat-group {
+    margin-bottom: 0;
+  }
+
+  .app-shell.sidebar-collapsed .feed-item {
+    justify-content: center;
+    padding: 7px 0;
+  }
+
+  .app-shell.sidebar-collapsed .feed-item-left {
+    justify-content: center;
+    flex: 0 0 auto;
+  }
+
+  .app-shell.sidebar-collapsed .feed-favicon {
+    width: 20px;
+    height: 20px;
+  }
+
+  .app-shell.sidebar-collapsed .sidebar-footer {
+    padding: 8px 6px;
+    flex-direction: column;
+  }
+
+  .app-shell.sidebar-collapsed .sidebar-footer .footer-btn span,
+  .app-shell.sidebar-collapsed #btn-export-opml,
+  .app-shell.sidebar-collapsed #btn-shortcuts {
+    display: none;
+  }
+
+  .app-shell.sidebar-collapsed .sidebar-footer .footer-btn {
+    width: 36px;
+    height: 34px;
+    padding: 0;
+    flex: none;
   }
 }
 
@@ -2118,21 +2196,6 @@ kbd {
 
 .desktop-only {
   display: inline-flex;
-}
-
-.sidebar-toggle-btn {
-  border: 1px solid var(--border-color);
-  background: var(--bg-subtle);
-}
-
-.sidebar-toggle-btn:hover {
-  border-color: var(--border-strong);
-}
-
-.app-shell.sidebar-collapsed .sidebar-toggle-btn {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
 }
 
 @media (max-width: 1024px) {
