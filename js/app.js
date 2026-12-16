@@ -100,6 +100,7 @@ const dom = {
   btnShortcuts: $('btn-shortcuts'),
 
   btnMobileMenu: $('btn-mobile-menu'),
+  btnToggleSidebar: $('btn-toggle-sidebar'),
   btnMobileBack: $('btn-mobile-back'),
   listHeading: $('list-heading'),
   listSubtitle: $('list-subtitle'),
@@ -1213,18 +1214,32 @@ function clampPaneWidths(sidebarW, listW) {
   const vw = window.innerWidth || 1280;
   const minReader = 320;
   const clampedSidebar = Math.round(Math.max(180, Math.min(440, sidebarW)));
-  const maxListAllowed = Math.max(240, Math.min(640, vw - clampedSidebar - minReader));
+  const effectiveSidebar = state.settings?.sidebarCollapsed ? 0 : clampedSidebar;
+  const maxListAllowed = Math.max(240, Math.min(640, vw - effectiveSidebar - minReader));
   const clampedList = Math.round(Math.max(240, Math.min(maxListAllowed, listW)));
   return { sidebarW: clampedSidebar, listW: clampedList };
 }
 
 function applyPaneWidths() {
+  const collapsed = Boolean(state.settings?.sidebarCollapsed);
+  dom.app.classList.toggle('sidebar-collapsed', collapsed);
+  if (dom.btnToggleSidebar) {
+    dom.btnToggleSidebar.classList.toggle('active', !collapsed);
+    dom.btnToggleSidebar.title = collapsed ? '顯示側邊欄 ([)' : '隱藏側邊欄 ([)';
+  }
   const { sidebarW, listW } = clampPaneWidths(
     state.settings.sidebarWidth || 256,
     state.settings.listWidth || 360
   );
   document.documentElement.style.setProperty('--sidebar-width', `${sidebarW}px`);
   document.documentElement.style.setProperty('--list-width', `${listW}px`);
+}
+
+function toggleSidebarCollapsed() {
+  if (window.innerWidth <= 820) return;
+  state.settings.sidebarCollapsed = !state.settings.sidebarCollapsed;
+  saveSettings(state.settings);
+  applyPaneWidths();
 }
 
 function setupPaneResizers() {
@@ -1460,6 +1475,10 @@ function handleKeyboardShortcuts(e) {
       e.preventDefault();
       syncAllFeeds();
       break;
+    case '[':
+      e.preventDefault();
+      toggleSidebarCollapsed();
+      break;
     case '/':
       e.preventDefault();
       dom.inputSearch.focus();
@@ -1629,6 +1648,9 @@ function bindEvents() {
     saveSettings(state.settings);
     applyAppearanceSettings();
   });
+
+  // Desktop sidebar collapse toggle
+  dom.btnToggleSidebar?.addEventListener('click', toggleSidebarCollapsed);
 
   // Mobile navigation
   dom.btnMobileMenu.addEventListener('click', () => {

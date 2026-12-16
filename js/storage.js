@@ -21,6 +21,7 @@ export const DEFAULT_SETTINGS = {
   lineHeight: 1.8, // 1.5..2.1
   sidebarWidth: 256, // 180..440
   listWidth: 360, // 240..640
+  sidebarCollapsed: false,
   // Reading & Full-text settings
   autoFullTextMode: 'smart', // 'smart' | 'always' | 'manual'
   autoConvertS2T: true, // Auto-convert Simplified Chinese -> Traditional Chinese (Taiwan)
