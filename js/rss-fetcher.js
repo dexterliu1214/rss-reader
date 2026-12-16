@@ -656,6 +656,10 @@ export async function fetchOlderArticles(feed, existingItems = [], cursor = {}, 
     rawXmlDone: Boolean(cursor.rawXmlDone),
     jinaRssDone: Boolean(cursor.jinaRssDone),
     rssPaged: cursor.rssPaged || 1,
+    rssPagedExhausted: Boolean(cursor.rssPagedExhausted),
+    archiveStarted: Boolean(cursor.archiveStarted),
+    archiveNextUrl: cursor.archiveNextUrl || '',
+    archiveVisited: Array.isArray(cursor.archiveVisited) ? [...cursor.archiveVisited] : [],
     exhausted: Boolean(cursor.exhausted),
   };
 
@@ -728,7 +732,7 @@ export async function fetchOlderArticles(feed, existingItems = [], cursor = {}, 
     }
   }
 
-  // 3. Direct CORS Raw XML or Custom Proxy (fast: 3.5s direct, no hanging on dead public proxies!)
+  // 3. Direct CORS Raw XML or Custom Proxy (fast: 3.5s direct, no hanging on dead public proxies)
   if (!nextCursor.rawXmlDone) {
     nextCursor.rawXmlDone = true;
     const rawItems = await tryFetchDirectOrCustomXml(feed.xmlUrl, feed, { customProxyUrl, timeoutMs });
@@ -743,10 +747,21 @@ export async function fetchOlderArticles(feed, existingItems = [], cursor = {}, 
 
   // 4. Jina Reader RSS Full Feed Fetch (breaks rss2json's 10-item limit: 20-128 items in <1s!)
   if (!nextCursor.jinaRssDone) {
+    const jinaRes = await tryFetchFeedViaJina(feed.xmlUrl, feed, timeoutMs);
+    if (jinaRes.rateLimited) {
+      return {
+        ok: false,
+        rateLimited: true,
+        addedCount: 0,
+        merged: existingItems,
+        cursor: nextCursor,
+        source: 'rate-limited',
+        error: '請求過於頻繁（暫時限流），請稍候幾秒再重試',
+      };
+    }
     nextCursor.jinaRssDone = true;
-    const jinaItems = await tryFetchFeedViaJina(feed.xmlUrl, feed, timeoutMs);
-    if (jinaItems && jinaItems.length > 0) {
-      const { merged, addedCount } = mergeFeedArticles(existingItems, jinaItems);
+    if (jinaRes.ok && jinaRes.items.length > 0) {
+      const { merged, addedCount } = mergeFeedArticles(existingItems, jinaRes.items);
       if (addedCount > 0) {
         return { ok: true, addedCount, merged, cursor: nextCursor, source: 'jina-rss' };
       }
@@ -754,8 +769,8 @@ export async function fetchOlderArticles(feed, existingItems = [], cursor = {}, 
     }
   }
 
-  // 5. Paginated RSS (?paged=2, 3, 4...) via Custom Proxy or Jina Reader (works on WordPress feeds!)
-  if (nextCursor.rssPaged < 8) {
+  // 5. Paginated RSS (?paged=2, 3, 4...) for WordPress / paginated feeds
+  if (!nextCursor.rssPagedExhausted && nextCursor.rssPaged < 8) {
     const nextPage = nextCursor.rssPaged + 1;
     const sep = feed.xmlUrl.includes('?') ? '&' : '?';
     const pagedUrl = `${feed.xmlUrl}${sep}paged=${nextPage}`;
@@ -764,7 +779,19 @@ export async function fetchOlderArticles(feed, existingItems = [], cursor = {}, 
       pagedItems = await tryFetchDirectOrCustomXml(pagedUrl, feed, { customProxyUrl, timeoutMs });
     }
     if (!pagedItems || pagedItems.length === 0) {
-      pagedItems = await tryFetchFeedViaJina(pagedUrl, feed, timeoutMs);
+      const jinaPaged = await tryFetchFeedViaJina(pagedUrl, feed, timeoutMs);
+      if (jinaPaged.rateLimited) {
+        return {
+          ok: false,
+          rateLimited: true,
+          addedCount: 0,
+          merged: existingItems,
+          cursor: nextCursor,
+          source: 'rate-limited',
+          error: '請求過於頻繁（暫時限流），請稍候幾秒再重試',
+        };
+      }
+      pagedItems = jinaPaged.ok ? jinaPaged.items : null;
     }
     if (pagedItems && pagedItems.length > 0) {
       const { merged, addedCount } = mergeFeedArticles(existingItems, pagedItems);
@@ -772,6 +799,45 @@ export async function fetchOlderArticles(feed, existingItems = [], cursor = {}, 
         nextCursor.rssPaged = nextPage;
         return { ok: true, addedCount, merged, cursor: nextCursor, source: 'rss-paged' };
       }
+    }
+    nextCursor.rssPagedExhausted = true;
+  }
+
+  // 6. Generic Blog Homepage / Archive Pagination via Jina Reader (works on Darkthread, Solidot, OneV's Den, etc.)
+  const archiveUrl = nextCursor.archiveStarted
+    ? nextCursor.archiveNextUrl
+    : getInitialArchiveUrl(feed);
+
+  if (archiveUrl && !nextCursor.archiveVisited.includes(archiveUrl) && nextCursor.archiveVisited.length < 8) {
+    // Try up to 2 consecutive archive pages in one click if page 1 overlapped with RSS items
+    let currentUrl = archiveUrl;
+    for (let step = 0; step < 2 && currentUrl; step++) {
+      if (nextCursor.archiveVisited.includes(currentUrl)) break;
+      const arcRes = await tryFetchArchivePageViaJina(currentUrl, feed, timeoutMs);
+      if (arcRes.rateLimited) {
+        return {
+          ok: false,
+          rateLimited: true,
+          addedCount: 0,
+          merged: existingItems,
+          cursor: nextCursor,
+          source: 'rate-limited',
+          error: '請求過於頻繁（暫時限流），請稍候幾秒再重試',
+        };
+      }
+      nextCursor.archiveStarted = true;
+      nextCursor.archiveVisited.push(currentUrl);
+      nextCursor.archiveNextUrl =
+        arcRes.nextUrl && !nextCursor.archiveVisited.includes(arcRes.nextUrl) ? arcRes.nextUrl : '';
+
+      if (arcRes.ok && arcRes.items.length > 0) {
+        const { merged, addedCount } = mergeFeedArticles(existingItems, arcRes.items);
+        if (addedCount > 0) {
+          return { ok: true, addedCount, merged, cursor: nextCursor, source: 'web-archive' };
+        }
+        existingItems = merged;
+      }
+      currentUrl = nextCursor.archiveNextUrl;
     }
   }
 
@@ -825,24 +891,39 @@ async function tryFetchFeedViaJina(xmlUrl, feed, timeoutMs = 9000) {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch(`https://r.jina.ai/${xmlUrl}`, { signal: controller.signal });
-      if (!res.ok) return null;
+      if (res.status === 429) {
+        return { ok: false, rateLimited: true, items: [] };
+      }
+      if (!res.ok) return { ok: false, rateLimited: false, items: [] };
       const md = await res.text();
-      return parseJinaRssMarkdown(md, feed);
+      return { ok: true, rateLimited: false, items: parseJinaRssMarkdown(md, feed, xmlUrl) };
     } finally {
       clearTimeout(timer);
     }
   } catch {
-    return null;
+    return { ok: false, rateLimited: false, items: [] };
   }
 }
 
-export function parseJinaRssMarkdown(md, feed) {
+function normalizeUrlForCompare(url = '') {
+  return String(url)
+    .trim()
+    .replace(/^http:\/\//i, 'https://')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+}
+
+export function parseJinaRssMarkdown(md, feed, requestUrl = '') {
   if (!md) return [];
   const marker = 'Markdown Content:';
   const idx = md.indexOf(marker);
   const body = idx !== -1 ? md.slice(idx + marker.length).trim() : md.trim();
   const sections = body.split(/\n(?=###\s+\[)/);
   const baseUrl = feed.htmlUrl || feed.xmlUrl;
+  const feedXmlNorm = normalizeUrlForCompare(feed.xmlUrl);
+  const feedHtmlNorm = normalizeUrlForCompare(feed.htmlUrl);
+  const reqNorm = normalizeUrlForCompare(requestUrl);
+  const feedXmlBase = feedXmlNorm.replace(/\?.*$/, '');
   const items = [];
   const seenLinks = new Set();
 
@@ -853,16 +934,32 @@ export function parseJinaRssMarkdown(md, feed) {
 
     let title = decodeHtmlEntities(headMatch[1].trim());
     const link = resolveUrl(headMatch[2].trim(), baseUrl);
-    if (!link || seenLinks.has(link)) continue;
-    seenLinks.add(link);
+    if (!link) continue;
 
-    // Fallback readable title from URL slug if CDATA caused empty markdown title (e.g. selfh.st)
+    const linkNorm = normalizeUrlForCompare(link);
+    const linkBase = linkNorm.replace(/\?.*$/, '');
+    // Reject broken self-referencing feed links (including ?paged=N variants)
+    if (
+      linkNorm === feedXmlNorm ||
+      (reqNorm && linkNorm === reqNorm) ||
+      (feedXmlBase && linkBase === feedXmlBase) ||
+      (feedHtmlNorm && linkNorm === feedHtmlNorm)
+    ) {
+      continue;
+    }
+    if (!title && /(feedburner\.com|\/feed\/?$|\/rss\/?$|\.xml(\?|$)|\.atom(\?|$))/i.test(link)) continue;
+    if (seenLinks.has(linkNorm)) continue;
+    seenLinks.add(linkNorm);
+
+    // Fallback readable title from URL slug only for real article URLs (e.g. selfh.st CDATA)
     if (!title) {
       try {
         const segs = new URL(link).pathname.split('/').filter(Boolean);
-        title = decodeURIComponent(segs[segs.length - 1] || link).replace(/[-_]+/g, ' ');
+        if (segs.length === 0) continue;
+        title = decodeURIComponent(segs[segs.length - 1]).replace(/[-_]+/g, ' ').trim();
+        if (!title || title.length < 3) continue;
       } catch {
-        title = link;
+        continue;
       }
     }
 
@@ -905,6 +1002,227 @@ export function parseJinaRssMarkdown(md, feed) {
   }
 
   return items.slice(0, 120);
+}
+
+// ---------------- Generic Web Archive Page Crawler (via Jina Reader) ----------------
+
+function getInitialArchiveUrl(feed) {
+  const htmlUrl = (feed.htmlUrl || '').trim();
+  const origin = getFeedOrigin(feed);
+  // Prefer clean htmlUrl unless it looks like a legacy .aspx/.rss/.xml endpoint
+  if (htmlUrl && /^https?:\/\//i.test(htmlUrl) && !/\.(aspx|xml|rss|atom)(\?|$)/i.test(htmlUrl) && !/\/rss\/?$/i.test(htmlUrl)) {
+    return htmlUrl;
+  }
+  return origin ? `${origin}/` : '';
+}
+
+async function tryFetchArchivePageViaJina(pageUrl, feed, timeoutMs = 9000) {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(`https://r.jina.ai/${pageUrl}`, { signal: controller.signal });
+      if (res.status === 429) {
+        return { ok: false, rateLimited: true, items: [], nextUrl: '' };
+      }
+      if (!res.ok) return { ok: false, rateLimited: false, items: [], nextUrl: '' };
+      const md = await res.text();
+      if (/Warning:\s*Target URL returned error (404|403|500)/i.test(md)) {
+        return { ok: false, rateLimited: false, items: [], nextUrl: '' };
+      }
+      const parsed = parseArchivePageMarkdown(md, feed, pageUrl);
+      return { ok: true, rateLimited: false, ...parsed };
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return { ok: false, rateLimited: false, items: [], nextUrl: '' };
+  }
+}
+
+function parseArchivePageMarkdown(md, feed, pageUrl) {
+  const marker = 'Markdown Content:';
+  const idx = md.indexOf(marker);
+  const body = idx !== -1 ? md.slice(idx + marker.length).trim() : md.trim();
+
+  let siteHost = '';
+  try {
+    siteHost = new URL(pageUrl).hostname.replace(/^www\./i, '').toLowerCase();
+  } catch {
+    return { items: [], nextUrl: '' };
+  }
+
+  const isSameSite = (u) => {
+    try {
+      const h = new URL(u).hostname.replace(/^www\./i, '').toLowerCase();
+      return h === siteHost || h.endsWith(`.${siteHost}`);
+    } catch {
+      return false;
+    }
+  };
+
+  const isNavOrMetaUrl = (u) => {
+    try {
+      const parsed = new URL(u);
+      const p = parsed.pathname.toLowerCase();
+      if (p === '/' || p === '') return !parsed.search;
+      if (/\/(category|categories|tag|tags|author|authors|search|about|contact|privacy|terms|login|signup|dashboard|comments|feed|rss)(\/|$)/i.test(p)) {
+        return true;
+      }
+      return false;
+    } catch {
+      return true;
+    }
+  };
+
+  const items = [];
+  const seen = new Set();
+
+  // Pattern 1: Heading links (# [Title](url), ## [Title](url), ### [Title](url))
+  const headingRe = /^#{1,4}\s+\[([^\]]{4,})\]\((https?:\/\/[^\s)]+)(?:\s+"[^"]*")?\)/gm;
+  const headingMatches = Array.from(body.matchAll(headingRe));
+
+  for (let i = 0; i < headingMatches.length; i++) {
+    const m = headingMatches[i];
+    const title = decodeHtmlEntities(m[1].trim());
+    const link = m[2].trim();
+    const norm = normalizeUrlForCompare(link);
+    if (!isSameSite(link) || isNavOrMetaUrl(link) || seen.has(norm)) continue;
+    seen.add(norm);
+
+    const startPos = m.index + m[0].length;
+    const endPos = i + 1 < headingMatches.length ? headingMatches[i + 1].index : Math.min(body.length, startPos + 1200);
+    const snippet = body.slice(startPos, endPos);
+
+    const publishedAt = extractLooseDate(snippet) || Date.now() - items.length * 86400000;
+    const excerpt = snippet
+      .replace(/!\[[^\]]*\]\([^)]+\)/g, ' ')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 200);
+
+    items.push({
+      id: hashId(`${feed.id}::${link}`),
+      feedId: feed.id,
+      feedTitle: feed.title,
+      feedCategory: feed.category || '未分類',
+      title,
+      link,
+      author: feed.title,
+      publishedAt,
+      contentHtml: excerpt ? `<p>${excerpt.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>` : '',
+      excerpt,
+      thumbnail: '',
+      lang: detectTextLanguage(`${title} ${excerpt}`),
+      readingMinutes: 1,
+    });
+  }
+
+  // Pattern 2: Story blocks ending with [阅读原文 / Read More](articleUrl) (e.g. Solidot)
+  if (items.length < 3) {
+    const readMoreRe = /\[(?:阅读原文|閱讀原文|閱讀更多|阅读更多|Read More|Full Story)\]\((https?:\/\/[^\s)]+)(?:\s+"[^"]*")?\)/gi;
+    const rmMatches = Array.from(body.matchAll(readMoreRe));
+    for (let i = 0; i < rmMatches.length; i++) {
+      const m = rmMatches[i];
+      const link = m[1].trim();
+      const norm = normalizeUrlForCompare(link);
+      if (!isSameSite(link) || isNavOrMetaUrl(link) || seen.has(norm)) continue;
+      seen.add(norm);
+
+      const prevEnd = i > 0 ? rmMatches[i - 1].index + rmMatches[i - 1][0].length : Math.max(0, m.index - 1000);
+      let block = body.slice(prevEnd, m.index);
+      const publishedAt = extractLooseDate(block) || Date.now() - items.length * 3600000;
+
+      // Narrow block to content after the last metadata/date line (avoids pulling in sidebar notices above the first item)
+      const dateLineMatches = Array.from(block.matchAll(/(?:发表于|發表於|Posted on)[^\n]*\n/gi));
+      if (dateLineMatches.length > 0) {
+        const lastDate = dateLineMatches[dateLineMatches.length - 1];
+        block = block.slice(lastDate.index + lastDate[0].length);
+      }
+
+      // Pick first substantial body sentence as title when no heading link exists
+      const cleanLines = block
+        .split(/\r?\n/)
+        .map((l) =>
+          l
+            .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
+            .replace(/\[([^\]]*)\]\([^)]+\)/g, '$1')
+            .replace(/\*\*([^*]+)\*\*/g, '$1')
+            .trim()
+        )
+        .filter(
+          (l) =>
+            l.length >= 12 &&
+            !/^#+\s|^发表于|^發表於|^來自|^来自|^\*|^评论|^收藏|^\d+$/.test(l)
+        );
+      const bodyText = cleanLines.join(' ').trim();
+      if (!bodyText) continue;
+      const firstSentence = bodyText.split(/[。！？.!?]/)[0].trim();
+      const title = (firstSentence.length >= 8 ? firstSentence : bodyText).slice(0, 68);
+      const excerpt = bodyText.slice(0, 200);
+
+      items.push({
+        id: hashId(`${feed.id}::${link}`),
+        feedId: feed.id,
+        feedTitle: feed.title,
+        feedCategory: feed.category || '未分類',
+        title,
+        link,
+        author: feed.title,
+        publishedAt,
+        contentHtml: `<p>${bodyText.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>`,
+        excerpt,
+        thumbnail: '',
+        lang: detectTextLanguage(bodyText),
+        readingMinutes: 1,
+      });
+    }
+  }
+
+  // Discover "Older / Next page / 下一頁" pagination link on the same site
+  let nextUrl = '';
+  const olderRe =
+    /\[([^\]]*(?:older|next\s*page|下一[页頁]|更早|早期文章|«\s*older)[^\]]*)\]\((https?:\/\/[^\s)]+)(?:\s+"([^"]*)")?\)/gi;
+  for (const m of body.matchAll(olderRe)) {
+    const label = `${m[1]} ${m[3] || ''}`;
+    const candidate = m[2].trim();
+    if (/newer|prev|上一[页頁]|comment/i.test(label)) continue;
+    if (!isSameSite(candidate) || candidate.includes('#')) continue;
+    if (normalizeUrlForCompare(candidate) !== normalizeUrlForCompare(pageUrl)) {
+      nextUrl = candidate;
+      break;
+    }
+  }
+
+  return { items: items.slice(0, 40), nextUrl };
+}
+
+function extractLooseDate(text) {
+  if (!text) return 0;
+  // ISO or YYYY-MM-DD HH:mm (e.g. Darkthread: 2026-12-14 11:00 PM)
+  const iso = text.match(/(\d{4}-\d{2}-\d{2}(?:[T\s]\d{1,2}:\d{2}(?:\s*[AP]M)?)?)/i);
+  if (iso) {
+    const ts = Date.parse(iso[1]);
+    if (!Number.isNaN(ts)) return ts;
+  }
+  // Chinese date (e.g. Solidot: 2026年12月14日 23时23分)
+  const cn = text.match(/(\d{4})年(\d{1,2})月(\d{1,2})日(?:\s*(\d{1,2})[时時:](\d{1,2}))?/);
+  if (cn) {
+    const y = Number(cn[1]);
+    const mo = Number(cn[2]) - 1;
+    const d = Number(cn[3]);
+    const h = cn[4] ? Number(cn[4]) : 12;
+    const mi = cn[5] ? Number(cn[5]) : 0;
+    return new Date(y, mo, d, h, mi).getTime();
+  }
+  // English date (e.g. Dec 14, 2026 or December 14, 2026)
+  const en = text.match(/\b((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+\d{4})\b/i);
+  if (en) {
+    const ts = Date.parse(en[1]);
+    if (!Number.isNaN(ts)) return ts;
+  }
+  return 0;
 }
 
 function getFeedOrigin(feed) {

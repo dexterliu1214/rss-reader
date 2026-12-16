@@ -696,6 +696,7 @@ async function loadOlderForAllFeeds() {
   dom.syncStatusCount.textContent = `0 / ${targets.length}`;
 
   let totalAdded = 0;
+  let rateLimitedCount = 0;
   let completed = 0;
   let idx = 0;
 
@@ -711,6 +712,7 @@ async function loadOlderForAllFeeds() {
             timeoutMs: state.settings.proxyTimeoutMs || 8000,
           });
           state.feedCursors.set(feed.id, res.cursor);
+          if (res.rateLimited) rateLimitedCount++;
           if (res.addedCount > 0) {
             totalAdded += res.addedCount;
             state.articlesByFeed.set(feed.id, res.merged);
@@ -724,13 +726,20 @@ async function loadOlderForAllFeeds() {
         dom.syncStatusText.textContent = `已掃描：${feed.title}`;
         dom.syncStatusCount.textContent = `${completed} / ${targets.length}`;
         renderSidebar();
+        if (idx < targets.length) {
+          await new Promise((r) => setTimeout(r, 450));
+        }
       }
     }
 
-    await Promise.all(Array.from({ length: Math.min(3, targets.length) }, () => worker()));
+    await Promise.all(Array.from({ length: Math.min(2, targets.length) }, () => worker()));
 
-    if (totalAdded > 0) {
+    if (totalAdded > 0 && rateLimitedCount > 0) {
+      showToast(`已載入 ${totalAdded} 篇更早文章（另有 ${rateLimitedCount} 個來源暫時限流，可稍後再點）`, 'success');
+    } else if (totalAdded > 0) {
       showToast(`已成功載入 ${totalAdded} 篇更早的歷史文章！`, 'success');
+    } else if (rateLimitedCount > 0) {
+      showToast('部分來源觸發暫時限流，請稍候幾秒再點擊重試');
     } else {
       showToast('目前已載入各訂閱源可提供的全部歷史文章');
     }
