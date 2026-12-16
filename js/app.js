@@ -34,6 +34,12 @@ import {
   testAIConnection,
   getLangLabel,
 } from './translator.js';
+import {
+  ensureS2TReady,
+  isS2TReady,
+  convertTextIfSimplified,
+  convertElementIfSimplified,
+} from './s2t.js';
 
 // ==================== APPLICATION STATE ====================
 
@@ -115,6 +121,7 @@ const dom = {
   readerScroll: $('reader-scroll'),
   readerFeedTitle: $('reader-feed-title'),
   readerFulltextBadge: $('reader-fulltext-badge'),
+  readerS2tBadge: $('reader-s2t-badge'),
   readerLangBadge: $('reader-lang-badge'),
   readerTitle: $('reader-title'),
   readerAuthor: $('reader-author'),
@@ -146,6 +153,8 @@ const dom = {
   // Settings modal
   modalSettings: $('modal-settings'),
   setAutoFulltext: $('set-auto-fulltext'),
+  setAutoS2t: $('set-auto-s2t'),
+  setS2tTwp: $('set-s2t-twp'),
   browserAiNotice: $('browser-ai-notice'),
   setTranslationEngine: $('set-translation-engine'),
   setTargetLang: $('set-target-lang'),
@@ -212,10 +221,32 @@ async function init() {
   renderSidebar();
   renderArticleList();
 
+  // Lazily load local OpenCC Simplified->Traditional dictionary in background, then refresh UI cleanly
+  if (state.settings.autoConvertS2T !== false) {
+    ensureS2TReady().then((ok) => {
+      if (!ok || state.settings.autoConvertS2T === false) return;
+      renderSidebar();
+      renderArticleList();
+      if (state.selectedArticleId) {
+        const cur = findArticleById(state.selectedArticleId);
+        if (cur && state.currentTranslateMode === 'original') {
+          renderCurrentArticleBody(cur);
+        }
+      }
+    });
+  }
+
   // Automatically sync if feeds exist and no cached articles exist yet
   if (state.feeds.length > 0 && getAllArticles().length === 0) {
     syncAllFeeds();
   }
+}
+
+function maybeS2T(text) {
+  if (!text || state.settings?.autoConvertS2T === false || !isS2TReady()) return text;
+  return convertTextIfSimplified(text, {
+    useTaiwanPhrases: state.settings.s2tUseTaiwanPhrases !== false,
+  });
 }
 
 // ==================== DATA HELPERS ====================
@@ -257,8 +288,10 @@ function getFilteredArticles() {
     list = list.filter(
       (a) =>
         (a.title || '').toLowerCase().includes(q) ||
+        maybeS2T(a.title || '').toLowerCase().includes(q) ||
         (a.excerpt || '').toLowerCase().includes(q) ||
         (a.feedTitle || '').toLowerCase().includes(q) ||
+        maybeS2T(a.feedTitle || '').toLowerCase().includes(q) ||
         (state.translatedTitles.get(a.id) || '').toLowerCase().includes(q)
     );
   }
@@ -469,12 +502,13 @@ function renderSidebar() {
 
       const itemEl = document.createElement('div');
       itemEl.className = 'feed-item' + (isActive ? ' active' : '');
-      itemEl.title = err ? `${feed.title}\n⚠️ 同步失敗：${err}` : feed.title;
+      const displayFeedTitle = maybeS2T(feed.title);
+      itemEl.title = err ? `${displayFeedTitle}\n⚠️ 同步失敗：${err}` : displayFeedTitle;
 
       itemEl.innerHTML = `
         <div class="feed-item-left">
           <img class="feed-favicon" src="${faviconUrl}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" />
-          <span class="feed-name">${escapeHtml(feed.title)}</span>
+          <span class="feed-name">${escapeHtml(displayFeedTitle)}</span>
           ${feed.lang === 'en' ? '<span class="feed-lang-tag">EN</span>' : ''}
         </div>
         <div class="feed-item-right">
@@ -529,7 +563,7 @@ function renderArticleList() {
   };
   if (state.activeView === 'feed') {
     const feed = state.feeds.find((f) => f.id === state.activeFeedId);
-    dom.listHeading.textContent = feed ? feed.title : '訂閱源';
+    dom.listHeading.textContent = feed ? maybeS2T(feed.title) : '訂閱源';
   } else {
     dom.listHeading.textContent = viewNames[state.activeView] || '全部文章';
   }
@@ -565,16 +599,19 @@ function renderArticleList() {
     card.dataset.articleId = article.id;
     card.setAttribute('role', 'listitem');
 
+    const displayFeedName = maybeS2T(article.feedTitle);
+    const displayTitle = maybeS2T(article.title);
+
     card.innerHTML = `
       <span class="unread-dot" aria-hidden="true"></span>
       <div class="card-main">
         <div class="card-meta">
           ${isStarred ? '<span class="card-star" title="已收藏">★</span>' : ''}
-          <span class="card-feed">${escapeHtml(article.feedTitle)}</span>
+          <span class="card-feed">${escapeHtml(displayFeedName)}</span>
           ${foreign ? `<span class="feed-lang-tag">${escapeHtml((article.lang || 'en').toUpperCase())}</span>` : ''}
           <span class="card-time">${formatRelativeTime(article.publishedAt)}</span>
         </div>
-        <h2 class="card-title">${escapeHtml(article.title)}</h2>
+        <h2 class="card-title">${escapeHtml(displayTitle)}</h2>
         ${
           state.settings.translateListTitles && translatedTitle
             ? `<div class="card-title-trans">${escapeHtml(translatedTitle)}</div>`
@@ -717,26 +754,41 @@ function renderCurrentArticleBody(article) {
 
   const langAttr = article.lang === 'zh' ? 'zh-Hant' : article.lang === 'ja' ? 'ja' : 'en';
 
-  dom.readerFeedTitle.textContent = article.feedTitle;
-  dom.readerTitle.textContent = article.title;
+  const displayFeedTitle = maybeS2T(article.feedTitle);
+  const displayTitle = maybeS2T(article.title);
+  const displayAuthor = maybeS2T(article.author || article.feedTitle);
+  const titleWasConverted = displayTitle !== article.title;
+
+  dom.readerFeedTitle.textContent = displayFeedTitle;
+  dom.readerTitle.textContent = displayTitle;
   dom.readerTitle.setAttribute('lang', langAttr);
-  dom.readerAuthor.textContent = article.author || article.feedTitle;
+  dom.readerAuthor.textContent = displayAuthor;
   dom.readerDate.textContent = formatFullDate(article.publishedAt);
   dom.readerReadingTime.textContent = `約 ${article.readingMinutes || 1} 分鐘閱讀`;
 
+  // Semantic <article> body (also friendly to Safari native translate & Apple Intelligence Writing Tools)
+  clearArticleTranslation(dom.readerBody, dom.readerTitle);
+  dom.readerBody.setAttribute('lang', langAttr);
+  dom.readerBody.innerHTML = htmlToShow;
+
+  // Auto-convert Simplified Chinese article body -> Traditional Chinese (skipping code blocks)
+  let bodyWasConverted = false;
+  if (state.settings.autoConvertS2T !== false && isS2TReady()) {
+    bodyWasConverted = convertElementIfSimplified(dom.readerBody, {
+      useTaiwanPhrases: state.settings.s2tUseTaiwanPhrases !== false,
+      force: titleWasConverted,
+    });
+  }
+
   // Badges
   dom.readerFulltextBadge.classList.toggle('hidden', !state.isShowingFullText);
+  dom.readerS2tBadge.classList.toggle('hidden', !(titleWasConverted || bodyWasConverted));
   if (isForeignLanguage(article.lang, state.settings.targetLang)) {
     dom.readerLangBadge.textContent = `原文：${(article.lang || 'EN').toUpperCase()}`;
     dom.readerLangBadge.classList.remove('hidden');
   } else {
     dom.readerLangBadge.classList.add('hidden');
   }
-
-  // Semantic <article> body (also friendly to Safari native translate & Apple Intelligence Writing Tools)
-  clearArticleTranslation(dom.readerBody, dom.readerTitle);
-  dom.readerBody.setAttribute('lang', langAttr);
-  dom.readerBody.innerHTML = htmlToShow;
 
   // Enforce opening every hyperlink in a new tab (also covers already-cached IndexedDB articles)
   dom.readerBody.querySelectorAll('a[href]').forEach((a) => {
@@ -1268,6 +1320,8 @@ function openSettingsModal() {
   }
 
   dom.setAutoFulltext.value = s.autoFullTextMode || 'smart';
+  dom.setAutoS2t.checked = s.autoConvertS2T !== false;
+  dom.setS2tTwp.checked = s.s2tUseTaiwanPhrases !== false;
   dom.setTranslationEngine.value = s.translationEngine || 'google';
   dom.setTargetLang.value = s.targetLang || 'zh-TW';
   dom.setDefaultMode.value = s.defaultTranslateMode || 'bilingual';
@@ -1281,13 +1335,17 @@ function openSettingsModal() {
   openModal('modal-settings');
 }
 
-function handleSaveSettings() {
+async function handleSaveSettings() {
   const prevTargetLang = state.settings.targetLang;
   const prevEngine = state.settings.translationEngine;
+  const prevS2t = state.settings.autoConvertS2T;
+  const prevTwp = state.settings.s2tUseTaiwanPhrases;
 
   state.settings = {
     ...state.settings,
     autoFullTextMode: dom.setAutoFulltext.value,
+    autoConvertS2T: dom.setAutoS2t.checked,
+    s2tUseTaiwanPhrases: dom.setS2tTwp.checked,
     translationEngine: dom.setTranslationEngine.value,
     targetLang: dom.setTargetLang.value,
     defaultTranslateMode: dom.setDefaultMode.value,
@@ -1301,6 +1359,23 @@ function handleSaveSettings() {
   saveSettings(state.settings);
   closeModal('modal-settings');
   showToast('設定已儲存', 'success');
+
+  if (state.settings.autoConvertS2T && !isS2TReady()) {
+    await ensureS2TReady();
+  }
+
+  if (prevS2t !== state.settings.autoConvertS2T || prevTwp !== state.settings.s2tUseTaiwanPhrases) {
+    renderSidebar();
+    renderArticleList();
+    if (state.selectedArticleId) {
+      const cur = findArticleById(state.selectedArticleId);
+      if (cur) {
+        const prevMode = state.currentTranslateMode;
+        renderCurrentArticleBody(cur);
+        if (prevMode !== 'original') setTranslationMode(prevMode);
+      }
+    }
+  }
 
   if (prevTargetLang !== state.settings.targetLang || prevEngine !== state.settings.translationEngine) {
     state.translatedTitles.clear();

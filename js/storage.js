@@ -23,6 +23,8 @@ export const DEFAULT_SETTINGS = {
   listWidth: 360, // 240..640
   // Reading & Full-text settings
   autoFullTextMode: 'smart', // 'smart' | 'always' | 'manual'
+  autoConvertS2T: true, // Auto-convert Simplified Chinese -> Traditional Chinese (Taiwan)
+  s2tUseTaiwanPhrases: true, // Use Taiwan phrasing (cn -> twp) vs char-only (cn -> tw)
   // Translation settings
   translationEngine: 'google', // 'google' | 'chrome-ai' | 'mymemory' | 'ai-api'
   targetLang: 'zh-TW', // 'zh-TW' | 'zh-CN' | 'en' | 'ja'

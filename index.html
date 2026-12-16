@@ -273,6 +273,7 @@
             <div class="article-meta-top">
               <span id="reader-feed-title" class="meta-feed"></span>
               <span id="reader-fulltext-badge" class="meta-pill success hidden">已載入完整內容</span>
+              <span id="reader-s2t-badge" class="meta-pill hidden">簡 → 繁</span>
               <span id="reader-lang-badge" class="meta-pill hidden"></span>
             </div>
             <h1 id="reader-title" class="article-title"></h1>
@@ -336,6 +337,14 @@
                 <option value="always">總是自動載入（所有文章一律從原站擷取完整內容）</option>
                 <option value="manual">僅手動載入（按「載入全文」或快捷鍵 f 才擷取）</option>
               </select>
+            </label>
+            <label class="form-checkbox">
+              <input type="checkbox" id="set-auto-s2t" />
+              <span>遇到簡體中文自動轉為繁體中文（本機 OpenCC 轉換，不影響程式碼）</span>
+            </label>
+            <label class="form-checkbox">
+              <input type="checkbox" id="set-s2t-twp" />
+              <span>簡轉繁時同時套用台灣慣用詞彙（例如：軟體、記憶體、網路、最佳化）</span>
             </label>
           </div>
         </section>
