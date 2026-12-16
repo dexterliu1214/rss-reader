@@ -2,6 +2,8 @@
  * OPML 1.0 / 2.0 Parser & Exporter
  */
 
+import { categorizeFeed } from './categorizer.js';
+
 export function generateFeedId(xmlUrl) {
   let hash = 0;
   for (let i = 0; i < xmlUrl.length; i++) {
@@ -42,14 +44,19 @@ export function parseOPML(xmlString) {
         const normalized = xmlUrl.trim();
         if (!seen.has(normalized)) {
           seen.add(normalized);
-          feeds.push({
+          const feedObj = {
             id: generateFeedId(normalized),
             title: title.trim(),
             xmlUrl: normalized,
             htmlUrl: htmlUrl.trim(),
             category: category || '未分類',
             lang: detectTitleLang(title),
-          });
+          };
+          // Auto-categorize flat OPML items that have no parent folder
+          if (feedObj.category === '未分類') {
+            feedObj.category = categorizeFeed(feedObj);
+          }
+          feeds.push(feedObj);
         }
       } else {
         // Folder outline

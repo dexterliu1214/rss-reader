@@ -17,6 +17,7 @@ import {
   clearAllCaches,
 } from './storage.js';
 import { parseOPML, exportOPML, generateFeedId } from './opml.js';
+import { categorizeFeed, autoCategorizeFeeds } from './categorizer.js';
 import { fetchFeed, fetchFeedsBatch } from './rss-fetcher.js';
 import { fetchFullArticle, isLikelyExcerpt } from './fulltext.js';
 import {
@@ -82,6 +83,7 @@ const dom = {
 
   btnRefreshAll: $('btn-refresh-all'),
   btnOpenSettings: $('btn-open-settings'),
+  btnAutoCategorize: $('btn-auto-categorize'),
   btnOpenAddFeed: $('btn-open-add-feed'),
   inputImportOpml: $('input-import-opml'),
   btnExportOpml: $('btn-export-opml'),
@@ -305,6 +307,18 @@ async function syncAllFeeds() {
       }
     );
 
+    // Automatically refine any still-uncategorized feeds using their newly fetched article titles
+    const { updatedCount } = await autoCategorizeFeeds(
+      state.feeds,
+      state.articlesByFeed,
+      state.settings,
+      { onlyUncategorized: true, allowAI: false }
+    );
+    if (updatedCount > 0) {
+      saveFeeds(state.feeds);
+      renderSidebar();
+    }
+
     if (failCount === 0) {
       showToast(`同步完成，已更新全部 ${okCount} 個訂閱源`, 'success');
     } else {
@@ -443,6 +457,7 @@ function renderSidebar() {
           ${err ? `<span class="feed-status-dot error" title="${escapeHtml(err)}"></span>` : ''}
           ${feedUnread > 0 ? `<span class="badge feed-unread-num">${feedUnread}</span>` : ''}
           <span class="feed-actions-hover">
+            <button class="mini-icon-btn" data-action="edit-cat" title="變更分類資料夾">✎</button>
             <button class="mini-icon-btn" data-action="sync" title="單獨更新此訂閱源">↻</button>
             <button class="mini-icon-btn danger" data-action="delete" title="移除訂閱源">✕</button>
           </span>
@@ -454,6 +469,7 @@ function renderSidebar() {
         if (actionBtn) {
           e.stopPropagation();
           const action = actionBtn.getAttribute('data-action');
+          if (action === 'edit-cat') editFeedCategory(feed);
           if (action === 'sync') syncSingleFeed(feed);
           if (action === 'delete') removeFeed(feed);
           return;
@@ -941,6 +957,50 @@ function cancelReaderOperations() {
 
 // ==================== FEED & OPML MANAGEMENT ====================
 
+function editFeedCategory(feed) {
+  const next = prompt(`修改「${feed.title}」的分類資料夾：`, feed.category || '未分類');
+  if (next === null) return;
+  const trimmed = next.trim() || '未分類';
+  if (trimmed === feed.category) return;
+  feed.category = trimmed;
+  saveFeeds(state.feeds);
+  renderSidebar();
+  showToast(`已將「${feed.title}」移至「${trimmed}」`, 'success');
+}
+
+async function handleAutoCategorize() {
+  if (state.feeds.length === 0) {
+    showToast('目前沒有可分類的訂閱源');
+    return;
+  }
+
+  dom.btnAutoCategorize.disabled = true;
+  const origLabel = dom.btnAutoCategorize.textContent;
+  dom.btnAutoCategorize.textContent = '分類中…';
+
+  try {
+    const { updatedCount, method } = await autoCategorizeFeeds(
+      state.feeds,
+      state.articlesByFeed,
+      state.settings,
+      { onlyUncategorized: false, allowAI: true }
+    );
+    saveFeeds(state.feeds);
+    renderSidebar();
+    const methodLabel = method === 'ai' ? 'AI 語意分析' : '智慧主題規則';
+    if (updatedCount > 0) {
+      showToast(`已透過${methodLabel}更新 ${updatedCount} 個訂閱源分類`, 'success');
+    } else {
+      showToast(`已完成${methodLabel}檢查，目前分類已是最合適的配置`);
+    }
+  } catch (err) {
+    showToast(err.message || '自動分類失敗', 'error');
+  } finally {
+    dom.btnAutoCategorize.disabled = false;
+    dom.btnAutoCategorize.textContent = origLabel;
+  }
+}
+
 function removeFeed(feed) {
   if (!confirm(`確定要移除「${feed.title}」訂閱源嗎？`)) return;
   state.feeds = state.feeds.filter((f) => f.id !== feed.id);
@@ -977,15 +1037,18 @@ async function handleAddFeedSubmit(e) {
     if (!title) title = xmlUrl;
   }
 
-  const category = dom.inputFeedCategory.value.trim() || '未分類';
+  const rawCategory = dom.inputFeedCategory.value.trim();
   const newFeed = {
     id: generateFeedId(xmlUrl),
     title,
     xmlUrl,
     htmlUrl,
-    category,
+    category: rawCategory || '未分類',
     lang: /[\u4e00-\u9fff]/.test(title) ? 'zh' : 'en',
   };
+  if (!rawCategory) {
+    newFeed.category = categorizeFeed(newFeed);
+  }
 
   state.feeds.push(newFeed);
   saveFeeds(state.feeds);
@@ -1350,6 +1413,7 @@ function bindEvents() {
   // Refresh & Modals
   dom.btnRefreshAll.addEventListener('click', syncAllFeeds);
   dom.btnOpenSettings.addEventListener('click', openSettingsModal);
+  dom.btnAutoCategorize.addEventListener('click', handleAutoCategorize);
   dom.btnShortcuts.addEventListener('click', () => openModal('modal-shortcuts'));
   dom.btnOpenAddFeed.addEventListener('click', () => {
     const cats = [...new Set(state.feeds.map((f) => f.category || '未分類'))];

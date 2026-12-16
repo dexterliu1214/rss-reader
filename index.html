@@ -80,7 +80,10 @@
         <!-- Feeds Tree -->
         <div class="feeds-section-header">
           <span>訂閱源 (<span id="feed-total-count">0</span>)</span>
-          <button id="btn-open-add-feed" class="text-btn" title="新增 RSS 訂閱源">+ 新增</button>
+          <div class="feeds-section-actions">
+            <button id="btn-auto-categorize" class="text-btn subtle" title="依據主題、網址與文章內容自動分類訂閱源">自動分類</button>
+            <button id="btn-open-add-feed" class="text-btn" title="新增 RSS 訂閱源">+ 新增</button>
+          </div>
         </div>
         <div id="feeds-tree" class="feeds-tree"></div>
       </div>
@@ -459,8 +462,8 @@
           <input id="input-feed-title" type="text" placeholder="例如：Tech Blog" />
         </label>
         <label class="form-field full">
-          <span>分類資料夾</span>
-          <input id="input-feed-category" type="text" list="category-suggestions" value="未分類" />
+          <span>分類資料夾（留空將自動分類）</span>
+          <input id="input-feed-category" type="text" list="category-suggestions" placeholder="自動分類，或輸入自訂資料夾" />
           <datalist id="category-suggestions"></datalist>
         </label>
         <div class="modal-footer flush">
