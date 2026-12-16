@@ -61,7 +61,7 @@ function hashText(str) {
 }
 
 function makeCacheKey(engine, targetLang, text) {
-  return `${engine}:${targetLang}:${hashText(text)}`;
+  return `v2:${engine}:${targetLang}:${hashText(text)}`;
 }
 
 // ---------------- Chrome Built-in On-Device Translator ----------------
@@ -352,6 +352,12 @@ export async function translateTexts(texts, settings, options = {}) {
 
   if (uncachedTexts.length === 0) return results;
 
+  // Ensure OpenCC is ready when target is Traditional Chinese (zh-TW) so NO engine or fallback can ever leak Simplified Chinese
+  const normalizeToTw = targetLang === 'zh-TW';
+  if (normalizeToTw) {
+    await ensureS2TReady();
+  }
+
   // 2. Translate uncached segments in chunks
   const chunkSize = engine === 'ai-api' ? 8 : 5;
   for (let start = 0; start < uncachedTexts.length; start += chunkSize) {
@@ -360,6 +366,7 @@ export async function translateTexts(texts, settings, options = {}) {
     const sliceIndices = uncachedIndices.slice(start, start + chunkSize);
 
     let translatedSlice;
+    let usedFallback = false;
     if (engine === 'chrome-ai') {
       translatedSlice = await translateViaChromeAI(
         sliceTexts,
@@ -380,6 +387,7 @@ export async function translateTexts(texts, settings, options = {}) {
       } catch (err) {
         if (err.name === 'AbortError') throw err;
         console.warn('Google translate failed, falling back to MyMemory:', err);
+        usedFallback = true;
         translatedSlice = await translateBatchMyMemory(sliceTexts, targetLang, sourceLangHint, signal);
       }
     }
@@ -387,9 +395,17 @@ export async function translateTexts(texts, settings, options = {}) {
     for (let j = 0; j < sliceIndices.length; j++) {
       const origIdx = sliceIndices[j];
       const origText = sliceTexts[j];
-      const translated = translatedSlice[j] ?? origText;
+      let translated = translatedSlice[j] ?? origText;
+      if (normalizeToTw && translated) {
+        translated = convertTextIfSimplified(translated, {
+          useTaiwanPhrases: settings.s2tUseTaiwanPhrases !== false,
+          force: true,
+        });
+      }
       results[origIdx] = translated;
-      setTranslationCache(makeCacheKey(engine, targetLang, origText), translated);
+      if (!usedFallback) {
+        setTranslationCache(makeCacheKey(engine, targetLang, origText), translated);
+      }
     }
   }
 
