@@ -27,6 +27,7 @@ import { fetchFullArticle, isLikelyExcerpt } from './fulltext.js';
 import {
   detectBrowserCapabilities,
   isForeignLanguage,
+  prewarmChromeTranslator,
   translateTexts,
   applyArticleTranslation,
   clearArticleTranslation,
@@ -957,6 +958,20 @@ async function setTranslationMode(mode) {
   dom.translateProgressPill.textContent = '翻譯中…';
   dom.translateProgressPill.classList.remove('hidden');
 
+  // CRITICAL for Chrome Built-in AI: invoke Translator.create() synchronously inside the click gesture
+  // BEFORE any async IndexedDB cache lookups so transient user activation is never lost!
+  let chromeTranslatorPromise = null;
+  if (state.settings.translationEngine === 'chrome-ai') {
+    chromeTranslatorPromise = prewarmChromeTranslator(
+      article.lang || 'en',
+      state.settings.targetLang || 'zh-TW',
+      (msg) => {
+        if (!signal.aborted) dom.translateProgressPill.textContent = msg;
+      }
+    );
+    chromeTranslatorPromise?.catch(() => {});
+  }
+
   try {
     await applyArticleTranslation({
       container: dom.readerBody,
@@ -965,6 +980,7 @@ async function setTranslationMode(mode) {
       mode,
       settings: state.settings,
       signal,
+      chromeTranslatorPromise,
       onProgress: ({ done, total, status }) => {
         if (signal.aborted) return;
         dom.translateProgressPill.textContent = status || `${done}/${total}`;

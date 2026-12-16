@@ -8,6 +8,7 @@
  */
 
 import { getTranslationCache, setTranslationCache } from './storage.js';
+import { ensureS2TReady, convertTextIfSimplified } from './s2t.js';
 
 const LANG_LABELS = {
   'zh-TW': '繁體中文',
@@ -65,71 +66,115 @@ function makeCacheKey(engine, targetLang, text) {
 
 // ---------------- Chrome Built-in On-Device Translator ----------------
 
-const chromeTranslatorPool = new Map();
+const chromeTranslatorPool = new Map(); // poolKey -> { translator, needsS2T }
+const chromeTranslatorPending = new Map(); // poolKey -> Promise
 
-function mapToBcp47(code) {
-  if (code === 'zh-TW') return 'zh-Hant';
-  if (code === 'zh-CN') return 'zh-Hans';
-  return code;
+function getChromeTargetCandidates(targetLang) {
+  if (targetLang === 'zh-TW') return ['zh-Hant', 'zh-TW', 'zh'];
+  if (targetLang === 'zh-CN') return ['zh-Hans', 'zh-CN', 'zh'];
+  return [targetLang];
 }
 
-async function translateViaChromeAI(texts, targetLang, sourceLangHint = 'en', onStatus = null) {
+function normalizeChromeSource(sourceLangHint = 'en') {
+  const base = String(sourceLangHint || 'en').split('-')[0].toLowerCase();
+  if (base === 'zh') return 'zh';
+  if (base === 'ja') return 'ja';
+  return base || 'en';
+}
+
+/**
+ * Create (or retrieve cached) Chrome Built-in Translator instance.
+ * IMPORTANT: Must be invoked synchronously inside a user click gesture when model is 'downloadable',
+ * BEFORE any unrelated async awaits (such as IndexedDB cache reads), so user activation stays valid!
+ */
+export function prewarmChromeTranslator(sourceLangHint = 'en', targetLang = 'zh-TW', onStatus = null) {
+  if (!('Translator' in self)) return null;
+  const src = normalizeChromeSource(sourceLangHint);
+  const targetBase = String(targetLang || 'zh-TW').split('-')[0].toLowerCase();
+  // Same language family (e.g., zh -> zh-TW): handled locally without Chrome Translator
+  if (src === targetBase) return null;
+
+  const poolKey = `${src}->${targetLang}`;
+  if (chromeTranslatorPool.has(poolKey)) {
+    return Promise.resolve(chromeTranslatorPool.get(poolKey));
+  }
+  if (chromeTranslatorPending.has(poolKey)) {
+    return chromeTranslatorPending.get(poolKey);
+  }
+
+  const candidates = getChromeTargetCandidates(targetLang);
+
+  // Immediately invoke Translator.create() on the primary candidate inside the user gesture
+  // (avoiding extra awaits before create() that could forfeit transient user activation!)
+  const promise = (async () => {
+    let lastError = null;
+    for (const tgt of candidates) {
+      try {
+        const translator = await self.Translator.create({
+          sourceLanguage: src,
+          targetLanguage: tgt,
+          monitor(m) {
+            m.addEventListener('downloadprogress', (e) => {
+              if (!onStatus) return;
+              const raw = e.total && e.total > 1 ? e.loaded / e.total : e.loaded;
+              const pct = Math.max(0, Math.min(100, Math.round((raw || 0) * 100)));
+              onStatus(`下載離線模型 ${pct}%`);
+            });
+          },
+        });
+        const needsS2T = targetLang === 'zh-TW' && tgt === 'zh';
+        if (needsS2T) {
+          await ensureS2TReady();
+        }
+        const entry = { translator, needsS2T, resolvedTarget: tgt };
+        chromeTranslatorPool.set(poolKey, entry);
+        return entry;
+      } catch (err) {
+        lastError = err;
+        // If user activation is required to trigger model download, stop trying fallback codes and inform clearly
+        if (err?.name === 'NotAllowedError') {
+          throw new Error('首次下載瀏覽器離線翻譯模型需要手動點擊「雙語 / 譯文」按鈕授權。');
+        }
+      }
+    }
+    throw new Error(
+      `瀏覽器內建翻譯目前無法建立 ${src} → ${targetLang} 模型（${lastError?.message || '不支援此語言對'}），建議先改用 Google 免費翻譯。`
+    );
+  })().finally(() => {
+    chromeTranslatorPending.delete(poolKey);
+  });
+
+  chromeTranslatorPending.set(poolKey, promise);
+  return promise;
+}
+
+async function translateViaChromeAI(texts, targetLang, sourceLangHint = 'en', signal = null, onStatus = null, prewarmedPromise = null) {
   if (!('Translator' in self)) {
     throw new Error('目前瀏覽器不支援內建 Translator API（僅 Chrome 138+ / Edge 148+ 支援；Safari 未開放 Apple Intelligence 網頁 API）。');
   }
 
-  let src = mapToBcp47(sourceLangHint || 'en');
-  const tgt = mapToBcp47(targetLang);
+  const src = normalizeChromeSource(sourceLangHint);
+  const targetBase = String(targetLang || 'zh-TW').split('-')[0].toLowerCase();
 
-  // Use LanguageDetector if available for better accuracy on first snippet
-  if ('LanguageDetector' in self && texts[0]) {
-    try {
-      const detector = await self.LanguageDetector.create();
-      const detected = await detector.detect(texts[0].slice(0, 300));
-      if (detected && detected[0] && detected[0].detectedLanguage && detected[0].confidence > 0.5) {
-        src = detected[0].detectedLanguage;
-      }
-    } catch {
-      // ignore detector fallback
+  // Same language family (e.g., Chinese article -> zh-TW): convert Simplified->Traditional locally via OpenCC
+  if (src === targetBase) {
+    if (targetLang === 'zh-TW') {
+      await ensureS2TReady();
+      return texts.map((t) => convertTextIfSimplified(t, { useTaiwanPhrases: true }));
     }
+    return [...texts];
   }
 
-  if (src === tgt || (src.startsWith('zh') && tgt.startsWith('zh'))) {
-    // Same language family; if zh-CN <-> zh-TW requested, fall back to Google if Chrome doesn't support it
-    if (src === tgt) return [...texts];
-  }
-
-  const poolKey = `${src}->${tgt}`;
-  let translator = chromeTranslatorPool.get(poolKey);
-
-  if (!translator) {
-    if (typeof self.Translator.availability === 'function') {
-      const avail = await self.Translator.availability({
-        sourceLanguage: src,
-        targetLanguage: tgt,
-      });
-      if (avail === 'unavailable') {
-        throw new Error(`瀏覽器內建翻譯不支援 ${src} → ${tgt} 語言對，請改用 Google 免費翻譯或 AI API。`);
-      }
-    }
-    translator = await self.Translator.create({
-      sourceLanguage: src,
-      targetLanguage: tgt,
-      monitor(m) {
-        m.addEventListener('downloadprogress', (e) => {
-          if (onStatus && e.total) {
-            const pct = Math.round((e.loaded / e.total) * 100);
-            onStatus(`正在下載瀏覽器離線翻譯模型 (${pct}%)…`);
-          }
-        });
-      },
-    });
-    chromeTranslatorPool.set(poolKey, translator);
-  }
+  const entry = await (prewarmedPromise || prewarmChromeTranslator(src, targetLang, onStatus));
+  const { translator, needsS2T } = entry;
 
   const results = [];
   for (const t of texts) {
-    const out = await translator.translate(t);
+    if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    let out = await translator.translate(t);
+    if (needsS2T && out) {
+      out = convertTextIfSimplified(out, { useTaiwanPhrases: true, force: true });
+    }
     results.push(out);
   }
   return results;
@@ -278,7 +323,7 @@ async function translateBatchAI(texts, targetLang, settings, signal) {
 // ---------------- Unified Batch Translator with Cache ----------------
 
 export async function translateTexts(texts, settings, options = {}) {
-  const { sourceLangHint = 'en', signal = null, onStatus = null } = options;
+  const { sourceLangHint = 'en', signal = null, onStatus = null, chromeTranslatorPromise = null } = options;
   const engine = settings.translationEngine || 'google';
   const targetLang = settings.targetLang || 'zh-TW';
 
@@ -316,7 +361,14 @@ export async function translateTexts(texts, settings, options = {}) {
 
     let translatedSlice;
     if (engine === 'chrome-ai') {
-      translatedSlice = await translateViaChromeAI(sliceTexts, targetLang, sourceLangHint, onStatus);
+      translatedSlice = await translateViaChromeAI(
+        sliceTexts,
+        targetLang,
+        sourceLangHint,
+        signal,
+        onStatus,
+        chromeTranslatorPromise
+      );
     } else if (engine === 'ai-api') {
       translatedSlice = await translateBatchAI(sliceTexts, targetLang, settings, signal);
     } else if (engine === 'mymemory') {
@@ -402,6 +454,7 @@ export async function applyArticleTranslation({
   settings,
   signal,
   onProgress,
+  chromeTranslatorPromise = null,
 }) {
   clearArticleTranslation(container, titleEl);
   if (mode === 'original') return;
@@ -421,8 +474,9 @@ export async function applyArticleTranslation({
     items.push({ text: article.title, targetEl: titleTransEl, isTitle: true });
   }
 
-  // Body blocks
+  // Body blocks (capture original text BEFORE appending child transEl inside LI/TD/TH!)
   for (const el of blocks) {
+    const origText = el.textContent.trim();
     el.setAttribute('data-trans-orig', '1');
     const transEl = document.createElement(el.tagName === 'LI' ? 'div' : el.tagName.toLowerCase());
     transEl.className = 'bilingual-trans trans-pending';
@@ -432,7 +486,7 @@ export async function applyArticleTranslation({
     } else {
       el.insertAdjacentElement('afterend', transEl);
     }
-    items.push({ text: el.textContent.trim(), targetEl: transEl, isTitle: false });
+    items.push({ text: origText, targetEl: transEl, isTitle: false });
   }
 
   if (items.length === 0) return;
@@ -448,6 +502,7 @@ export async function applyArticleTranslation({
     const translated = await translateTexts(texts, settings, {
       sourceLangHint: article.lang || 'en',
       signal,
+      chromeTranslatorPromise,
       onStatus: (msg) => onProgress && onProgress({ status: msg, done: doneCount, total: items.length }),
     });
 
