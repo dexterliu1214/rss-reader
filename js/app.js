@@ -555,7 +555,6 @@ function renderArticleList() {
             ? `<div class="card-title-trans">${escapeHtml(translatedTitle)}</div>`
             : ''
         }
-        ${article.excerpt ? `<p class="card-excerpt">${escapeHtml(article.excerpt)}</p>` : ''}
       </div>
       ${
         article.thumbnail
