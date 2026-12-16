@@ -1,4 +1,4 @@
-# Folio RSS — 純前端雙語 RSS 閱讀器
+# Sky RSS — 純前端雙語 RSS 閱讀器
 
 零建置步驟（純原生 HTML / CSS / ES Modules），直接推送即可部署於 **GitHub Pages** 的現代三欄式 RSS 閱讀器。預設為空白清單，開啟後直接匯入您的 OPML 檔案或新增 RSS 網址即可開始閱讀。
 
@@ -27,7 +27,7 @@
    ```bash
    git init
    git add .
-   git commit -m "Initial Folio RSS reader"
+   git commit -m "Initial Sky RSS reader"
    git branch -M main
    git remote add origin https://github.com/<你的帳號>/rss-reader.git
    git push -u origin main
@@ -57,7 +57,7 @@ export default {
     const target = new URL(request.url).searchParams.get('url');
     if (!target) return new Response('Missing url', { status: 400 });
     const resp = await fetch(target, {
-      headers: { 'User-Agent': 'FolioRSS/1.0' },
+      headers: { 'User-Agent': 'SkyRSS/1.0' },
       redirect: 'follow',
     });
     const headers = new Headers(resp.headers);

@@ -1,5 +1,5 @@
 /**
- * Folio RSS — Main Application Controller
+ * Sky RSS — Main Application Controller
  */
 
 import {
@@ -1175,12 +1175,12 @@ async function handleImportOpml(e) {
 }
 
 function handleExportOpml() {
-  const xml = exportOPML(state.feeds, 'Folio RSS Subscriptions');
+  const xml = exportOPML(state.feeds, 'Sky RSS Subscriptions');
   const blob = new Blob([xml], { type: 'text/xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `folio-rss-feeds-${new Date().toISOString().slice(0, 10)}.opml`;
+  a.download = `sky-rss-feeds-${new Date().toISOString().slice(0, 10)}.opml`;
   a.click();
   URL.revokeObjectURL(url);
   showToast('已匯出 OPML 訂閱檔', 'success');
