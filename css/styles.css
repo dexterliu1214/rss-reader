@@ -1480,6 +1480,132 @@ kbd {
   font-size: 13px;
 }
 
+/* Native X (Twitter) Embedded Card with Playable HD Video */
+.article-body .x-card {
+  width: 100%;
+  max-width: 560px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  background: var(--bg-subtle);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-family: var(--font-ui);
+}
+
+.article-body .x-card-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.article-body .x-card-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  object-fit: cover;
+  margin: 0 !important;
+  flex-shrink: 0;
+}
+
+.article-body .x-card-author {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.article-body .x-card-author strong {
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.article-body .x-card-author span {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.article-body .x-card-ext {
+  margin-left: auto;
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  padding: 4px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-elevated);
+}
+
+.article-body .x-card-ext:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.article-body .x-card-text {
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+
+.article-body .x-card-media video {
+  width: 100%;
+  max-height: 520px;
+  margin: 0 !important;
+  border-radius: var(--radius-md);
+  background: #000;
+}
+
+.article-body .x-card-photos {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+
+.article-body .x-card-photos.multi {
+  grid-template-columns: 1fr 1fr;
+}
+
+.article-body .x-card-photos img {
+  width: 100%;
+  height: auto;
+  margin: 0 !important;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+}
+
+.article-body .x-card-quote {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--bg-reader);
+  text-decoration: none;
+  color: var(--text-primary);
+}
+
+.article-body .x-card-quote-author {
+  font-size: 12.5px;
+}
+
+.article-body .x-card-quote-author span {
+  color: var(--text-muted);
+}
+
+.article-body .x-card-quote-text {
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.article-body .x-card-footer {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
 .article-body figure {
   margin: 1.3em 0;
   text-align: center;

@@ -1778,8 +1778,9 @@ function bindEvents() {
   setupPaneResizers();
 }
 
-// ==================== EMBED HYDRATION (X/Twitter, etc.) ====================
+// ==================== EMBED HYDRATION (X/Twitter Native Card + Video, etc.) ====================
 
+const tweetDataCache = new Map(); // tweetId -> normalized tweet object
 let twitterWidgetsPromise = null;
 
 function loadTwitterWidgetsScript() {
@@ -1819,6 +1820,149 @@ function isEffectiveDarkTheme() {
   return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
 }
 
+async function fetchTweetMeta(tweetId) {
+  if (tweetDataCache.has(tweetId)) return tweetDataCache.get(tweetId);
+
+  // Strategy 1: FxTwitter public CORS API (returns full text, HD MP4 video URLs, posters, photos, quotes)
+  try {
+    const res = await fetch(`https://api.fxtwitter.com/i/status/${tweetId}`);
+    if (res.ok) {
+      const json = await res.json();
+      const tw = json?.tweet;
+      if (tw) {
+        const videos = (tw.media?.videos || [])
+          .map((v) => {
+            // Pick best reasonable MP4 variant (<= 1080p)
+            const mp4s = (v.variants || v.formats || [])
+              .filter((f) => (f.content_type || f.container || '').includes('mp4') && f.url)
+              .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+            return {
+              url: mp4s[0]?.url || v.url,
+              poster: v.thumbnail_url || '',
+            };
+          })
+          .filter((v) => v.url);
+        const photos = (tw.media?.photos || []).map((p) => p.url).filter(Boolean);
+        const normalized = {
+          id: tweetId,
+          url: tw.url || `https://x.com/i/status/${tweetId}`,
+          authorName: tw.author?.name || 'X User',
+          screenName: tw.author?.screen_name || '',
+          avatar: tw.author?.avatar_url || '',
+          text: tw.text || '',
+          createdAt: tw.created_at || '',
+          videos,
+          photos,
+          quote: tw.quote
+            ? {
+                authorName: tw.quote.author?.name || '',
+                screenName: tw.quote.author?.screen_name || '',
+                text: tw.quote.text || '',
+                url: tw.quote.url || '',
+              }
+            : null,
+        };
+        tweetDataCache.set(tweetId, normalized);
+        return normalized;
+      }
+    }
+  } catch {
+    // fall through to vxtwitter
+  }
+
+  // Strategy 2: VxTwitter public CORS API fallback
+  try {
+    const res = await fetch(`https://api.vxtwitter.com/i/status/${tweetId}`);
+    if (res.ok) {
+      const tw = await res.json();
+      if (tw && (tw.text || tw.mediaURLs?.length)) {
+        const mediaExt = tw.media_extended || [];
+        const videos = mediaExt
+          .filter((m) => m.type === 'video' || m.type === 'gif')
+          .map((m) => ({ url: m.url, poster: m.thumbnail_url || '' }))
+          .filter((v) => v.url);
+        const photos = mediaExt
+          .filter((m) => m.type === 'image')
+          .map((m) => m.url)
+          .filter(Boolean);
+        const normalized = {
+          id: tweetId,
+          url: tw.tweetURL || `https://x.com/i/status/${tweetId}`,
+          authorName: tw.user_name || 'X User',
+          screenName: tw.user_screen_name || '',
+          avatar: tw.user_profile_image_url || '',
+          text: tw.text || '',
+          createdAt: tw.date || '',
+          videos,
+          photos,
+          quote: null,
+        };
+        tweetDataCache.set(tweetId, normalized);
+        return normalized;
+      }
+    }
+  } catch {
+    // fall through to Twitter widgets.js
+  }
+
+  return null;
+}
+
+function buildNativeTweetCard(tw) {
+  const card = document.createElement('div');
+  card.className = 'x-card';
+
+  const dateText = tw.createdAt ? formatFullDate(Date.parse(tw.createdAt) || 0) : '';
+  const bodyHtml = escapeHtml(tw.text || '').replace(/\n/g, '<br/>');
+
+  const videosHtml = (tw.videos || [])
+    .map(
+      (v) =>
+        `<div class="x-card-media"><video controls playsinline preload="metadata" ${
+          v.poster ? `poster="${escapeHtml(v.poster)}"` : ''
+        } src="${escapeHtml(v.url)}"></video></div>`
+    )
+    .join('');
+
+  const photosHtml = (tw.photos || []).length
+    ? `<div class="x-card-photos ${tw.photos.length > 1 ? 'multi' : ''}">${tw.photos
+        .map(
+          (src) =>
+            `<a href="${escapeHtml(src)}" target="_blank" rel="noopener noreferrer"><img src="${escapeHtml(src)}" alt="" loading="lazy" referrerpolicy="no-referrer" /></a>`
+        )
+        .join('')}</div>`
+    : '';
+
+  const quoteHtml = tw.quote
+    ? `<a class="x-card-quote" href="${escapeHtml(tw.quote.url || tw.url)}" target="_blank" rel="noopener noreferrer">
+        <div class="x-card-quote-author"><strong>${escapeHtml(tw.quote.authorName)}</strong> <span>@${escapeHtml(tw.quote.screenName)}</span></div>
+        <div class="x-card-quote-text">${escapeHtml(tw.quote.text)}</div>
+      </a>`
+    : '';
+
+  card.innerHTML = `
+    <div class="x-card-header">
+      ${
+        tw.avatar
+          ? `<img class="x-card-avatar" src="${escapeHtml(tw.avatar)}" alt="" loading="lazy" referrerpolicy="no-referrer" />`
+          : ''
+      }
+      <div class="x-card-author">
+        <strong>${escapeHtml(tw.authorName)}</strong>
+        ${tw.screenName ? `<span>@${escapeHtml(tw.screenName)}</span>` : ''}
+      </div>
+      <a class="x-card-ext" href="${escapeHtml(tw.url)}" target="_blank" rel="noopener noreferrer" title="在 X 開啟原文">𝕏 ↗</a>
+    </div>
+    ${bodyHtml ? `<div class="x-card-text">${bodyHtml}</div>` : ''}
+    ${videosHtml}
+    ${photosHtml}
+    ${quoteHtml}
+    ${dateText ? `<div class="x-card-footer">${escapeHtml(dateText)}</div>` : ''}
+  `;
+
+  return card;
+}
+
 function hydrateEmbeds(container) {
   if (!container) return;
   const tweetSlots = Array.from(container.querySelectorAll('.embed-tweet[data-tweet-id]'));
@@ -1826,37 +1970,40 @@ function hydrateEmbeds(container) {
 
   const tweetTheme = isEffectiveDarkTheme() ? 'dark' : 'light';
 
-  loadTwitterWidgetsScript()
-    .then((twttr) => {
-      tweetSlots.forEach((slot) => {
-        if (!slot.isConnected) return;
-        const tweetId = slot.getAttribute('data-tweet-id');
-        if (!tweetId) return;
-        const mount = document.createElement('div');
-        mount.className = 'embed-tweet-mount';
-        slot.appendChild(mount);
-        twttr.widgets
-          .createTweet(tweetId, mount, {
-            theme: tweetTheme,
-            dnt: true,
-            align: 'center',
-          })
-          .then((iframeEl) => {
-            if (iframeEl) {
-              // Remove fallback card once official X/Twitter embed finishes rendering
-              slot.querySelector('.embed-fallback')?.remove();
-            } else {
-              mount.remove();
-            }
-          })
-          .catch(() => {
-            mount.remove();
-          });
+  tweetSlots.forEach(async (slot) => {
+    const tweetId = slot.getAttribute('data-tweet-id');
+    if (!tweetId) return;
+
+    // 1. Render native card + playable HD MP4 video directly via FxTwitter / VxTwitter (immune to ad-blockers & ITP!)
+    const tw = await fetchTweetMeta(tweetId);
+    if (!slot.isConnected) return;
+    if (tw) {
+      slot.innerHTML = '';
+      slot.appendChild(buildNativeTweetCard(tw));
+      return;
+    }
+
+    // 2. Fallback to official platform.twitter.com/widgets.js if both APIs fail
+    try {
+      const twttr = await loadTwitterWidgetsScript();
+      if (!slot.isConnected) return;
+      const mount = document.createElement('div');
+      mount.className = 'embed-tweet-mount';
+      slot.appendChild(mount);
+      const iframeEl = await twttr.widgets.createTweet(tweetId, mount, {
+        theme: tweetTheme,
+        dnt: true,
+        align: 'center',
       });
-    })
-    .catch(() => {
-      // Ad-blocker or network blocked platform.twitter.com — fallback card remains cleanly clickable!
-    });
+      if (iframeEl) {
+        slot.querySelector('.embed-fallback')?.remove();
+      } else {
+        mount.remove();
+      }
+    } catch {
+      // Keep clean clickable fallback link card
+    }
+  });
 }
 
 // ==================== UI UTILITIES ====================
