@@ -269,9 +269,9 @@ async function syncAllFeeds() {
     await fetchFeedsBatch(
       state.feeds,
       {
-        concurrency: 4,
+        concurrency: 3,
         customProxyUrl: state.settings.customProxyUrl,
-        timeoutMs: state.settings.proxyTimeoutMs || 12000,
+        timeoutMs: state.settings.proxyTimeoutMs || 9000,
       },
       async ({ completed, total, feed, result }) => {
         const pct = Math.round((completed / total) * 100);
@@ -744,6 +744,8 @@ async function toggleOrLoadFullText() {
     const sourceLabel =
       result.source === 'cache'
         ? '已從快取載入完整內容'
+        : result.source === 'wordpress-api'
+        ? '已直接載入原站完整內容'
         : result.source === 'jina-reader'
         ? '已透過 Jina Reader 擷取完整內容'
         : '已成功載入完整內容';

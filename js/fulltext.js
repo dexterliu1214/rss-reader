@@ -1,8 +1,10 @@
 /**
- * Pure-Browser Full-Text Article Extractor
- * 1. Fetches raw HTML via CORS proxy waterfall & extracts main article content (Readability-style DOM scoring)
- * 2. Falls back to Jina Reader (r.jina.ai) Markdown extraction if direct HTML fetch is blocked or JS-rendered
- * 3. Caches extracted HTML in IndexedDB for instant repeat access
+ * Pure-Browser Full-Text Article Extractor (Multi-Tier Waterfall)
+ * 0. Custom CORS proxy (if user configured one) + Readability DOM extraction
+ * 1. Direct WordPress REST API (/wp-json/wp/v2/posts) — instant, native full HTML + images, zero proxy needed
+ * 2. Jina Reader (r.jina.ai) — fast CORS-enabled full-text Markdown extraction (works on JS-rendered & Cloudflare sites)
+ * 3. Public CORS proxy waterfall + Readability DOM extraction fallback
+ * 4. IndexedDB cache for instant repeat opens
  */
 
 import { fetchHtmlViaProxy, sanitizeArticleHtml } from './rss-fetcher.js';
@@ -52,7 +54,7 @@ export function isLikelyExcerpt(article) {
  * Fetch and extract full article HTML (with IndexedDB cache).
  */
 export async function fetchFullArticle(article, options = {}) {
-  const { forceRefresh = false, customProxyUrl = '', timeoutMs = 14000, signal = null } = options;
+  const { forceRefresh = false, customProxyUrl = '', timeoutMs = 15000, signal = null } = options;
 
   if (!article || !article.link) {
     throw new Error('此文章沒有原始網頁連結，無法載入全文。');
@@ -65,191 +67,178 @@ export async function fetchFullArticle(article, options = {}) {
     }
   }
 
+  const errors = [];
   let extractedHtml = '';
   let source = '';
-  let firstError = null;
 
-  // Strategy 1: Direct HTML via CORS proxy + Readability DOM extraction
-  try {
-    const { html, proxyUsed } = await fetchHtmlViaProxy(article.link, {
-      customProxyUrl,
-      timeoutMs,
-      signal,
-    });
-    const candidate = extractMainContentFromHtml(html, article.link);
-    if (candidate && getPlainLength(candidate) >= 220) {
-      extractedHtml = candidate;
-      source = `proxy:${proxyUsed}`;
-    } else {
-      firstError = new Error('網頁主文內容過短（可能需要 JS 渲染或受防護）');
+  // Tier 0: User's own Custom Proxy (highest priority if configured)
+  if (customProxyUrl && customProxyUrl.trim()) {
+    try {
+      const { html } = await fetchHtmlViaProxy(article.link, {
+        customProxyUrl,
+        timeoutMs,
+        signal,
+      });
+      const candidate = extractMainContentFromHtml(html, article.link);
+      if (candidate && getPlainLength(candidate) >= 200) {
+        extractedHtml = candidate;
+        source = 'proxy:custom';
+      }
+    } catch (err) {
+      if (err.name === 'AbortError' && signal && signal.aborted) throw err;
+      errors.push(`自訂代理: ${err.message}`);
     }
-  } catch (err) {
-    if (err.name === 'AbortError') throw err;
-    firstError = err;
   }
 
-  // Strategy 2: Fallback to Jina Reader (handles JS-rendered & Cloudflare-guarded sites)
+  // Tier 1: Direct WordPress REST API (fast, CORS-enabled on many tech blogs like kocpc / newmobilelife)
+  if (!extractedHtml) {
+    try {
+      const wpHtml = await tryWordPressRestApi(article.link, signal);
+      if (wpHtml && getPlainLength(wpHtml) >= 180) {
+        extractedHtml = wpHtml;
+        source = 'wordpress-api';
+      }
+    } catch (err) {
+      if (err.name === 'AbortError' && signal && signal.aborted) throw err;
+      // Non-WordPress sites are expected to miss here; keep quiet unless all fail
+    }
+  }
+
+  // Tier 2: Jina Reader (fast, CORS-enabled, handles JS-rendered & Cloudflare-guarded sites)
   if (!extractedHtml) {
     try {
       const mdHtml = await fetchViaJinaReader(article.link, timeoutMs, signal);
       if (mdHtml && getPlainLength(mdHtml) >= 120) {
         extractedHtml = mdHtml;
         source = 'jina-reader';
+      } else {
+        errors.push('Jina Reader 回傳正文過短');
       }
-    } catch (jinaErr) {
-      if (jinaErr.name === 'AbortError') throw jinaErr;
-      throw new Error(
-        `載入完整內容失敗：${firstError ? firstError.message : jinaErr.message}`
-      );
+    } catch (err) {
+      if (err.name === 'AbortError' && signal && signal.aborted) throw err;
+      errors.push(`Jina Reader: ${err.message}`);
+    }
+  }
+
+  // Tier 3: Public CORS Proxy + Readability DOM Extractor fallback
+  if (!extractedHtml && !(customProxyUrl && customProxyUrl.trim())) {
+    try {
+      const { html, proxyUsed } = await fetchHtmlViaProxy(article.link, {
+        customProxyUrl: '',
+        timeoutMs: 8000,
+        signal,
+      });
+      const candidate = extractMainContentFromHtml(html, article.link);
+      if (candidate && getPlainLength(candidate) >= 200) {
+        extractedHtml = candidate;
+        source = `proxy:${proxyUsed}`;
+      } else {
+        errors.push('代理回傳頁面無法辨識主文');
+      }
+    } catch (err) {
+      if (err.name === 'AbortError' && signal && signal.aborted) throw err;
+      errors.push(err.message);
     }
   }
 
   if (!extractedHtml) {
-    throw new Error('無法從原文頁面擷取正文，建議直接點擊「開啟原文」閱讀。');
+    const detail = errors.length ? `（${errors.slice(0, 2).join('；')}）` : '';
+    throw new Error(`無法擷取完整內容${detail}，請點擊「開啟原文」閱讀。`);
   }
 
   await setFullTextCache(article.id, extractedHtml);
   return { html: extractedHtml, source };
 }
 
-// ---------------- DOM Readability-style Extractor ----------------
+// ---------------- Tier 1: Direct WordPress REST API ----------------
 
-function extractMainContentFromHtml(rawHtml, pageUrl) {
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(rawHtml, 'text/html');
+async function tryWordPressRestApi(pageUrl, externalSignal = null) {
+  let u;
+  try {
+    u = new URL(pageUrl);
+  } catch {
+    return '';
+  }
 
-  // Unwrap <noscript> containing lazy-loaded <img> before stripping noscript
-  doc.querySelectorAll('noscript').forEach((ns) => {
-    const inner = ns.textContent || ns.innerHTML || '';
-    if (inner.includes('<img')) {
-      const span = doc.createElement('span');
-      span.innerHTML = inner;
-      const img = span.querySelector('img');
-      if (img) {
-        ns.replaceWith(img);
-        return;
-      }
+  const origin = u.origin;
+  const path = u.pathname.replace(/\/+$/, '');
+  const apiUrls = [];
+
+  // Pattern A: /archives/707409 or /?p=707409 (very common on TW/JP WordPress sites like kocpc)
+  const archivesMatch = path.match(/\/archives\/(\d+)$/);
+  const pParam = u.searchParams.get('p');
+  const postId = archivesMatch ? archivesMatch[1] : pParam && /^\d+$/.test(pParam) ? pParam : null;
+
+  if (postId) {
+    apiUrls.push(`${origin}/wp-json/wp/v2/posts/${postId}`);
+  } else {
+    // Pattern B: slug-based URL like /2026/12/16/some-article-slug/
+    const segments = path.split('/').filter(Boolean);
+    const lastSeg = segments[segments.length - 1];
+    if (lastSeg && !/^\d+$/.test(lastSeg) && !lastSeg.includes('.')) {
+      apiUrls.push(`${origin}/wp-json/wp/v2/posts?slug=${encodeURIComponent(lastSeg)}&_fields=content`);
     }
-    ns.remove();
-  });
+  }
 
-  // Fix common lazy-loaded image attributes before scoring/sanitizing
-  doc.querySelectorAll('img').forEach((img) => {
+  if (apiUrls.length === 0) return '';
+
+  for (const apiUrl of apiUrls) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const onAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        clearTimeout(timer);
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      externalSignal.addEventListener('abort', onAbort, { once: true });
+    }
+    try {
+      const res = await fetch(apiUrl, { signal: controller.signal });
+      if (!res.ok) continue;
+      const data = await res.json();
+      const post = Array.isArray(data) ? data[0] : data;
+      const rawHtml = post?.content?.rendered || '';
+      if (rawHtml && rawHtml.length > 180) {
+        return cleanWordPressHtml(rawHtml, pageUrl);
+      }
+    } catch (err) {
+      if (err.name === 'AbortError' && externalSignal && externalSignal.aborted) throw err;
+    } finally {
+      clearTimeout(timer);
+      if (externalSignal) externalSignal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  return '';
+}
+
+function cleanWordPressHtml(rawHtml, pageUrl) {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(`<div>${rawHtml}</div>`, 'text/html');
+  const root = doc.body.firstElementChild;
+  if (!root) return sanitizeArticleHtml(rawHtml, pageUrl);
+
+  // Repair lazy-loaded images inside WP content
+  root.querySelectorAll('img').forEach((img) => {
     const lazySrc =
       img.getAttribute('data-src') ||
       img.getAttribute('data-original') ||
       img.getAttribute('data-lazy-src') ||
-      img.getAttribute('data-actualsrc') ||
-      img.getAttribute('data-url');
+      img.getAttribute('data-actualsrc');
     const curSrc = img.getAttribute('src') || '';
     if (lazySrc && (!curSrc || curSrc.startsWith('data:') || curSrc.includes('placeholder') || curSrc.includes('blank'))) {
       img.setAttribute('src', lazySrc);
     }
-    // Fallback to first URL in srcset if src missing
-    if (!img.getAttribute('src') && img.getAttribute('srcset')) {
-      const firstSrc = img.getAttribute('srcset').split(',')[0]?.trim().split(/\s+/)[0];
-      if (firstSrc) img.setAttribute('src', firstSrc);
-    }
   });
 
-  // Remove obvious non-content chrome
-  doc
-    .querySelectorAll(
-      'script, style, link, meta, svg, canvas, iframe, form, nav, footer, aside, button, input, select, textarea, [aria-hidden="true"], [role="navigation"], [role="banner"], [role="contentinfo"], [role="complementary"]'
-    )
-    .forEach((el) => el.remove());
+  // Strip inline ad containers that WP themes sometimes inject into content.rendered
+  root.querySelectorAll('.adsbygoogle, .code-block, .sharedaddy, .jp-relatedposts, ins').forEach((el) => el.remove());
 
-  // Strip noise blocks by class/id pattern (skipping body/html/main/article and containers wrapping them)
-  doc.querySelectorAll('div, section, ul, ol, header, p').forEach((el) => {
-    const tag = el.tagName.toLowerCase();
-    if (tag === 'article' || tag === 'main' || tag === 'body') return;
-    if (el.querySelector('article, main')) return;
-    const ident = `${el.className || ''} ${el.id || ''}`;
-    if (!ident.trim()) return;
-    if (NEGATIVE_RE.test(ident) && !POSITIVE_RE.test(ident)) {
-      const textLen = (el.textContent || '').trim().length;
-      if (textLen < 900) {
-        el.remove();
-      }
-    }
-  });
-
-  // Try priority semantic selectors first
-  let bestNode = null;
-  let bestScore = 0;
-
-  for (const sel of PRIORITY_SELECTORS) {
-    const matches = Array.from(doc.querySelectorAll(sel));
-    for (const el of matches) {
-      const score = scoreContainer(el) * 1.25;
-      if (score > bestScore) {
-        bestScore = score;
-        bestNode = el;
-      }
-    }
-  }
-
-  // Also score general containers in case site uses non-standard markup
-  const candidates = Array.from(doc.querySelectorAll('div, section, td'));
-  for (const el of candidates) {
-    if (el.querySelectorAll('p, pre, blockquote').length < 2) continue;
-    const score = scoreContainer(el);
-    if (score > bestScore) {
-      bestScore = score;
-      bestNode = el;
-    }
-  }
-
-  if (!bestNode) return '';
-
-  // Remove duplicate leading H1 (we already render the article title in the header)
-  const clone = bestNode.cloneNode(true);
-  const firstH1 = clone.querySelector('h1');
-  if (firstH1 && clone.firstElementChild === firstH1) {
-    firstH1.remove();
-  }
-
-  return sanitizeArticleHtml(clone.innerHTML, pageUrl);
+  return sanitizeArticleHtml(root.innerHTML, pageUrl);
 }
 
-function scoreContainer(el) {
-  const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
-  if (text.length < 150) return 0;
-
-  // Penalize high link density (typical of navigation or post lists)
-  const links = Array.from(el.querySelectorAll('a'));
-  const linkTextLen = links.reduce((sum, a) => sum + (a.textContent || '').trim().length, 0);
-  const linkDensity = linkTextLen / Math.max(text.length, 1);
-  if (linkDensity > 0.55) return 0;
-
-  // Count substantial paragraphs
-  const paragraphs = Array.from(el.querySelectorAll('p, pre, blockquote, li'));
-  let score = 0;
-  for (const p of paragraphs) {
-    const pt = (p.textContent || '').trim();
-    if (pt.length < 25) continue;
-    const commas = (pt.match(/[,，。！？.!?;；]/g) || []).length;
-    score += 1 + commas * 1.5 + Math.min(pt.length / 80, 6);
-  }
-
-  // Fallback for sites that put text directly inside <div><br><br></div>
-  if (score === 0) {
-    const commas = (text.match(/[,，。！？.!?;；]/g) || []).length;
-    score = commas * 1.2 + Math.min(text.length / 120, 15);
-  }
-
-  // Class/ID weight boost
-  const ident = `${el.className || ''} ${el.id || ''}`;
-  if (POSITIVE_RE.test(ident)) score *= 1.35;
-  if (NEGATIVE_RE.test(ident)) score *= 0.4;
-
-  // Apply link density penalty
-  score *= 1 - linkDensity * 0.8;
-
-  return score;
-}
-
-// ---------------- Jina Reader Fallback (Markdown -> Clean HTML) ----------------
+// ---------------- Tier 2: Jina Reader (Markdown -> Clean HTML) ----------------
 
 async function fetchViaJinaReader(pageUrl, timeoutMs = 15000, externalSignal = null) {
   const controller = new AbortController();
@@ -265,13 +254,8 @@ async function fetchViaJinaReader(pageUrl, timeoutMs = 15000, externalSignal = n
 
   try {
     const url = `https://r.jina.ai/${pageUrl}`;
-    const res = await fetch(url, {
-      signal: controller.signal,
-      headers: {
-        Accept: 'text/plain',
-      },
-    });
-    if (!res.ok) throw new Error(`Jina Reader HTTP ${res.status}`);
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = await res.text();
     const mdMarker = 'Markdown Content:';
     const idx = text.indexOf(mdMarker);
@@ -290,16 +274,24 @@ function escapeHtml(s) {
 
 function renderInlineMarkdown(line) {
   let out = escapeHtml(line);
-  // Images: ![alt](url)
+  // Linked images: [![alt](imgUrl)](linkUrl) -> keep clean image wrapped in link
+  out = out.replace(
+    /\[!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)\]\((https?:\/\/[^\s)]+)\)/g,
+    '<a href="$3" target="_blank" rel="noopener noreferrer"><img src="$2" alt="$1" /></a>'
+  );
+  // Standalone images: ![alt](url)
   out = out.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, '<img src="$2" alt="$1" />');
   // Links: [text](url)
-  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  out = out.replace(
+    /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+    '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
+  );
   // Inline code
   out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
   // Bold
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   // Italic
-  out = out.replace(/(^|\s)\*([^*]+)\*(?=\s|$|[.,!?])/g, '$1<em>$2</em>');
+  out = out.replace(/(^|\s)\*([^*]+)\*(?=\s|$|[.,!?，。！？])/g, '$1<em>$2</em>');
   return out;
 }
 
@@ -317,7 +309,8 @@ function simpleMarkdownToHtml(md) {
     }
   }
 
-  for (const rawLine of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
     const line = rawLine.trimEnd();
 
     if (/^```/.test(line.trim())) {
@@ -340,6 +333,21 @@ function simpleMarkdownToHtml(md) {
     const trimmed = line.trim();
     if (!trimmed) {
       flushList();
+      continue;
+    }
+
+    // Setext headings (Title\n=== or ---)
+    const nextTrimmed = (lines[i + 1] || '').trim();
+    if (/^===+$/.test(nextTrimmed)) {
+      flushList();
+      blocks.push(`<h2>${renderInlineMarkdown(trimmed)}</h2>`);
+      i++;
+      continue;
+    }
+    if (/^---+$/.test(nextTrimmed) && trimmed.length < 120) {
+      flushList();
+      blocks.push(`<h3>${renderInlineMarkdown(trimmed)}</h3>`);
+      i++;
       continue;
     }
 
@@ -374,6 +382,134 @@ function simpleMarkdownToHtml(md) {
 
   flushList();
   return blocks.join('\n');
+}
+
+// ---------------- Tier 3: DOM Readability-style Extractor ----------------
+
+function extractMainContentFromHtml(rawHtml, pageUrl) {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(rawHtml, 'text/html');
+
+  // Unwrap <noscript> containing lazy-loaded <img> before stripping noscript
+  doc.querySelectorAll('noscript').forEach((ns) => {
+    const inner = ns.textContent || ns.innerHTML || '';
+    if (inner.includes('<img')) {
+      const span = doc.createElement('span');
+      span.innerHTML = inner;
+      const img = span.querySelector('img');
+      if (img) {
+        ns.replaceWith(img);
+        return;
+      }
+    }
+    ns.remove();
+  });
+
+  // Fix common lazy-loaded image attributes before scoring/sanitizing
+  doc.querySelectorAll('img').forEach((img) => {
+    const lazySrc =
+      img.getAttribute('data-src') ||
+      img.getAttribute('data-original') ||
+      img.getAttribute('data-lazy-src') ||
+      img.getAttribute('data-actualsrc') ||
+      img.getAttribute('data-url');
+    const curSrc = img.getAttribute('src') || '';
+    if (lazySrc && (!curSrc || curSrc.startsWith('data:') || curSrc.includes('placeholder') || curSrc.includes('blank'))) {
+      img.setAttribute('src', lazySrc);
+    }
+    if (!img.getAttribute('src') && img.getAttribute('srcset')) {
+      const firstSrc = img.getAttribute('srcset').split(',')[0]?.trim().split(/\s+/)[0];
+      if (firstSrc) img.setAttribute('src', firstSrc);
+    }
+  });
+
+  // Remove obvious non-content chrome
+  doc
+    .querySelectorAll(
+      'script, style, link, meta, svg, canvas, iframe, form, nav, footer, aside, button, input, select, textarea, [aria-hidden="true"], [role="navigation"], [role="banner"], [role="contentinfo"], [role="complementary"]'
+    )
+    .forEach((el) => el.remove());
+
+  // Strip noise blocks by class/id pattern (skipping body/html/main/article and containers wrapping them)
+  doc.querySelectorAll('div, section, ul, ol, header, p').forEach((el) => {
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'article' || tag === 'main' || tag === 'body') return;
+    if (el.querySelector('article, main')) return;
+    const ident = `${el.className || ''} ${el.id || ''}`;
+    if (!ident.trim()) return;
+    if (NEGATIVE_RE.test(ident) && !POSITIVE_RE.test(ident)) {
+      const textLen = (el.textContent || '').trim().length;
+      if (textLen < 900) {
+        el.remove();
+      }
+    }
+  });
+
+  let bestNode = null;
+  let bestScore = 0;
+
+  for (const sel of PRIORITY_SELECTORS) {
+    const matches = Array.from(doc.querySelectorAll(sel));
+    for (const el of matches) {
+      const score = scoreContainer(el) * 1.25;
+      if (score > bestScore) {
+        bestScore = score;
+        bestNode = el;
+      }
+    }
+  }
+
+  const candidates = Array.from(doc.querySelectorAll('div, section, td'));
+  for (const el of candidates) {
+    if (el.querySelectorAll('p, pre, blockquote').length < 2) continue;
+    const score = scoreContainer(el);
+    if (score > bestScore) {
+      bestScore = score;
+      bestNode = el;
+    }
+  }
+
+  if (!bestNode) return '';
+
+  const clone = bestNode.cloneNode(true);
+  const firstH1 = clone.querySelector('h1');
+  if (firstH1 && clone.firstElementChild === firstH1) {
+    firstH1.remove();
+  }
+
+  return sanitizeArticleHtml(clone.innerHTML, pageUrl);
+}
+
+function scoreContainer(el) {
+  const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+  if (text.length < 150) return 0;
+
+  const links = Array.from(el.querySelectorAll('a'));
+  const linkTextLen = links.reduce((sum, a) => sum + (a.textContent || '').trim().length, 0);
+  const linkDensity = linkTextLen / Math.max(text.length, 1);
+  if (linkDensity > 0.55) return 0;
+
+  const paragraphs = Array.from(el.querySelectorAll('p, pre, blockquote, li'));
+  let score = 0;
+  for (const p of paragraphs) {
+    const pt = (p.textContent || '').trim();
+    if (pt.length < 25) continue;
+    const commas = (pt.match(/[,，。！？.!?;；]/g) || []).length;
+    score += 1 + commas * 1.5 + Math.min(pt.length / 80, 6);
+  }
+
+  if (score === 0) {
+    const commas = (text.match(/[,，。！？.!?;；]/g) || []).length;
+    score = commas * 1.2 + Math.min(text.length / 120, 15);
+  }
+
+  const ident = `${el.className || ''} ${el.id || ''}`;
+  if (POSITIVE_RE.test(ident)) score *= 1.35;
+  if (NEGATIVE_RE.test(ident)) score *= 0.4;
+
+  score *= 1 - linkDensity * 0.8;
+
+  return score;
 }
 
 function getPlainLength(html) {

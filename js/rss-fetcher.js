@@ -4,29 +4,34 @@
 
 const BUILTIN_PROXIES = [
   {
+    name: 'rss2json',
+    type: 'rss2json',
+    buildUrl: (url) => `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(url)}`,
+  },
+  {
     name: 'allorigins',
     type: 'raw',
     buildUrl: (url) => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
+  },
+  {
+    name: 'allorigins-json',
+    type: 'allorigins-json',
+    buildUrl: (url) => `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`,
   },
   {
     name: 'codetabs',
     type: 'raw',
     buildUrl: (url) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`,
   },
-  {
-    name: 'corsproxy',
-    type: 'raw',
-    buildUrl: (url) => `https://corsproxy.io/?url=${encodeURIComponent(url)}`,
-  },
-  {
-    name: 'rss2json',
-    type: 'rss2json',
-    buildUrl: (url) => `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(url)}`,
-  },
 ];
 
 // Session-level health scores to prefer fast, working proxies automatically
-const proxyHealth = new Map(BUILTIN_PROXIES.map((p) => [p.name, 0]));
+const proxyHealth = new Map([
+  ['rss2json', 3],
+  ['allorigins', 0],
+  ['allorigins-json', -1],
+  ['codetabs', -1],
+]);
 
 function getOrderedProxies(customProxyUrl) {
   const list = [];
@@ -83,20 +88,25 @@ async function fetchWithTimeout(url, timeoutMs = 12000, acceptHeader = null, ext
  * Fetch an arbitrary web page (HTML) via raw CORS proxies with fallback.
  */
 export async function fetchHtmlViaProxy(pageUrl, options = {}) {
-  const { customProxyUrl = '', timeoutMs = 14000, signal = null } = options;
-  const proxies = getOrderedProxies(customProxyUrl).filter((p) => p.type === 'raw');
+  const { customProxyUrl = '', timeoutMs = 8000, signal = null } = options;
+  const proxies = getOrderedProxies(customProxyUrl).filter(
+    (p) => p.type === 'raw' || p.type === 'allorigins-json'
+  );
   const errors = [];
 
   for (const proxy of proxies) {
     if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
     try {
       const targetUrl = proxy.buildUrl(pageUrl);
-      const html = await fetchWithTimeout(
+      const raw = await fetchWithTimeout(
         targetUrl,
-        timeoutMs,
-        'text/html, application/xhtml+xml, */*',
+        proxy.name === 'custom' ? Math.max(timeoutMs, 12000) : timeoutMs,
+        proxy.type === 'allorigins-json'
+          ? 'application/json, */*'
+          : 'text/html, application/xhtml+xml, */*',
         signal
       );
+      const html = proxy.type === 'allorigins-json' ? JSON.parse(raw)?.contents || '' : raw;
       if (!html || html.trim().length < 200) {
         throw new Error('回傳內容過短');
       }
@@ -119,7 +129,7 @@ export async function fetchHtmlViaProxy(pageUrl, options = {}) {
  * Fetch and parse a single RSS/Atom feed using the multi-proxy waterfall.
  */
 export async function fetchFeed(feed, options = {}) {
-  const { customProxyUrl = '', timeoutMs = 12000 } = options;
+  const { customProxyUrl = '', timeoutMs = 9000 } = options;
   const proxies = getOrderedProxies(customProxyUrl);
   const errors = [];
 
@@ -136,8 +146,10 @@ export async function fetchFeed(feed, options = {}) {
         }
         items = normalizeRss2JsonItems(json.items, feed);
       } else {
+        const xmlRaw =
+          proxy.type === 'allorigins-json' ? JSON.parse(text)?.contents || '' : text;
         // Basic validation that response isn't an HTML error page
-        const trimmed = text.trim();
+        const trimmed = xmlRaw.trim();
         if (
           !trimmed ||
           (/^<!doctype html/i.test(trimmed) && !trimmed.includes('<rss') && !trimmed.includes('<feed'))
@@ -177,7 +189,7 @@ export async function fetchFeed(feed, options = {}) {
  * Fetch multiple feeds with controlled concurrency so we don't trigger proxy rate limits.
  */
 export async function fetchFeedsBatch(feeds, options = {}, onProgress = () => {}) {
-  const concurrency = options.concurrency || 4;
+  const concurrency = options.concurrency || 3;
   const results = [];
   let completed = 0;
   let cursor = 0;
@@ -195,6 +207,9 @@ export async function fetchFeedsBatch(feeds, options = {}, onProgress = () => {}
         feed,
         result: res,
       });
+      if (cursor < feeds.length) {
+        await new Promise((r) => setTimeout(r, 180));
+      }
     }
   }
 
