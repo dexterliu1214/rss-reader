@@ -214,16 +214,10 @@ a {
 
 @media (min-width: 821px) {
   .app-shell.sidebar-collapsed {
-    grid-template-columns: 0px 0px var(--list-width) 0px minmax(0, 1fr);
+    grid-template-columns: var(--list-width) 0px minmax(0, 1fr);
   }
 
-  .app-shell.sidebar-collapsed .sidebar {
-    overflow: hidden;
-    border-right: none;
-    opacity: 0;
-    pointer-events: none;
-  }
-
+  .app-shell.sidebar-collapsed .sidebar,
   .app-shell.sidebar-collapsed #resizer-sidebar {
     display: none;
   }
