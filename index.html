@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="auto">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Folio RSS — 純前端雙語閱讀器</title>
+  <meta name="description" content="部署於 GitHub Pages 的純前端 RSS 閱讀器，支援 OPML 匯入匯出、全文擷取與沉浸式雙語翻譯。" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Ccircle cx='10' cy='22' r='2.5' fill='white'/%3E%3Cpath d='M8 14a10 10 0 0 1 10 10' stroke='white' stroke-width='2.6' fill='none' stroke-linecap='round'/%3E%3Cpath d='M8 8a16 16 0 0 1 16 16' stroke='white' stroke-width='2.6' fill='none' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Mobile Sidebar Backdrop -->
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
+    <!-- ==================== LEFT SIDEBAR ==================== -->
+    <aside id="sidebar" class="sidebar" aria-label="訂閱源導覽">
+      <div class="sidebar-header">
+        <div class="brand">
+          <span class="brand-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 11a9 9 0 0 1 9 9" />
+              <path d="M4 4a16 16 0 0 1 16 16" />
+              <circle cx="5" cy="19" r="1.5" fill="currentColor" />
+            </svg>
+          </span>
+          <span class="brand-title">Folio RSS</span>
+        </div>
+        <div class="sidebar-header-actions">
+          <button id="btn-refresh-all" class="icon-btn" title="同步全部訂閱源 (r)" aria-label="同步全部訂閱源">
+            <svg class="icon-sync" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+              <path d="M21 3v5h-5" />
+            </svg>
+          </button>
+          <button id="btn-open-settings" class="icon-btn" title="設定" aria-label="設定">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="sidebar-scroll">
+        <!-- Smart Views -->
+        <nav class="smart-views" aria-label="智慧檢視">
+          <button class="nav-item active" data-view="all">
+            <span class="nav-item-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+              <span>全部文章</span>
+            </span>
+            <span class="badge" id="count-all">0</span>
+          </button>
+          <button class="nav-item" data-view="unread">
+            <span class="nav-item-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
+              <span>未讀文章</span>
+            </span>
+            <span class="badge accent" id="count-unread">0</span>
+          </button>
+          <button class="nav-item" data-view="today">
+            <span class="nav-item-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+              <span>今日更新</span>
+            </span>
+            <span class="badge" id="count-today">0</span>
+          </button>
+          <button class="nav-item" data-view="starred">
+            <span class="nav-item-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+              <span>已收藏</span>
+            </span>
+            <span class="badge" id="count-starred">0</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-divider"></div>
+
+        <!-- Feeds Tree -->
+        <div class="feeds-section-header">
+          <span>訂閱源 (<span id="feed-total-count">0</span>)</span>
+          <button id="btn-open-add-feed" class="text-btn" title="新增 RSS 訂閱源">+ 新增</button>
+        </div>
+        <div id="feeds-tree" class="feeds-tree"></div>
+      </div>
+
+      <div class="sidebar-footer">
+        <label class="footer-btn" title="匯入 OPML / XML 檔案">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          <span>匯入 OPML</span>
+          <input type="file" id="input-import-opml" accept=".opml,.xml,text/xml,application/xml" hidden />
+        </label>
+        <button id="btn-export-opml" class="footer-btn" title="匯出目前訂閱源為 OPML">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>匯出</span>
+        </button>
+        <button id="btn-shortcuts" class="footer-btn icon-only" title="鍵盤快捷鍵 (?)">?</button>
+      </div>
+    </aside>
+
+    <!-- ==================== MIDDLE ARTICLE LIST ==================== -->
+    <section id="list-pane" class="list-pane" aria-label="文章列表">
+      <div class="list-header">
+        <div class="list-header-top">
+          <button id="btn-mobile-menu" class="icon-btn mobile-only" aria-label="開啟側邊欄">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div class="list-title-group">
+            <h1 id="list-heading" class="list-heading">全部文章</h1>
+            <span id="list-subtitle" class="list-subtitle">0 篇</span>
+          </div>
+          <div class="list-header-actions">
+            <button id="btn-translate-titles" class="pill-btn" title="翻譯列表中的外文標題">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>
+              <span>譯標題</span>
+            </button>
+            <button id="btn-mark-all-read" class="icon-btn" title="全部標為已讀" aria-label="全部標為已讀">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="list-controls">
+          <div class="search-box">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input id="input-search" type="search" placeholder="搜尋標題、內容或來源 ( / )" autocomplete="off" />
+          </div>
+          <div class="filter-toggle" role="group" aria-label="篩選狀態">
+            <button class="filter-chip active" data-filter="all">全部</button>
+            <button class="filter-chip" data-filter="unread">未讀</button>
+          </div>
+        </div>
+
+        <!-- Sync Progress Bar -->
+        <div id="sync-bar" class="sync-bar hidden">
+          <div class="sync-bar-info">
+            <span id="sync-status-text">準備同步…</span>
+            <span id="sync-status-count"></span>
+          </div>
+          <div class="sync-progress-track">
+            <div id="sync-progress-fill" class="sync-progress-fill"></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="article-list" class="article-list" role="list">
+        <!-- Populated dynamically -->
+      </div>
+    </section>
+
+    <!-- ==================== RIGHT READING PANE ==================== -->
+    <main id="reader-pane" class="reader-pane" aria-label="文章閱讀區">
+      <!-- Reader Toolbar -->
+      <div id="reader-toolbar" class="reader-toolbar hidden">
+        <div class="toolbar-left">
+          <button id="btn-mobile-back" class="icon-btn mobile-only" aria-label="返回列表">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+
+          <!-- Full-Text Loader Button -->
+          <button id="btn-load-fulltext" class="toolbar-btn" title="從原文網頁擷取完整內容 (f)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+              <polyline points="14 2 14 8 20 8"/>
+              <line x1="16" y1="13" x2="8" y2="13"/>
+              <line x1="16" y1="17" x2="8" y2="17"/>
+              <polyline points="10 9 9 9 8 9"/>
+            </svg>
+            <span id="fulltext-btn-label">載入全文</span>
+          </button>
+
+          <!-- Translation Mode Segmented Control -->
+          <div class="segmented-control" id="translate-mode-group" role="group" aria-label="翻譯顯示模式">
+            <button class="seg-btn active" data-mode="original" title="顯示原文">原文</button>
+            <button class="seg-btn" data-mode="bilingual" title="沉浸式雙語對照 (t)">雙語</button>
+            <button class="seg-btn" data-mode="translated" title="僅顯示譯文">譯文</button>
+          </div>
+
+          <span id="translate-progress-pill" class="status-pill hidden"></span>
+        </div>
+
+        <div class="toolbar-right">
+          <button id="btn-ai-summary" class="toolbar-btn subtle" title="使用 AI 整理文章重點摘要">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3L12 3Z"/></svg>
+            <span class="desktop-label">AI 摘要</span>
+          </button>
+
+          <button id="btn-toggle-star" class="icon-btn" title="收藏 / 取消收藏 (s)" aria-label="收藏文章">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+          </button>
+
+          <button id="btn-toggle-read" class="icon-btn" title="切換已讀 / 未讀 (m)" aria-label="切換已讀狀態">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
+          </button>
+
+          <!-- Typography & Theme Popover Trigger -->
+          <div class="popover-wrapper">
+            <button id="btn-appearance" class="icon-btn" title="外觀與字體設定" aria-label="外觀與字體設定">
+              <span class="aa-label">Aa</span>
+            </button>
+            <div id="appearance-popover" class="popover hidden">
+              <div class="popover-row">
+                <span class="popover-label">主題</span>
+                <div class="theme-swatches">
+                  <button class="swatch-btn" data-theme-val="light" title="淺色">淺色</button>
+                  <button class="swatch-btn" data-theme-val="sepia" title="暖紙">暖紙</button>
+                  <button class="swatch-btn" data-theme-val="dark" title="深色">深色</button>
+                  <button class="swatch-btn" data-theme-val="auto" title="跟隨系統">自動</button>
+                </div>
+              </div>
+              <div class="popover-row">
+                <span class="popover-label">字體</span>
+                <div class="segmented-control small">
+                  <button class="seg-btn" data-font-val="sans">黑體</button>
+                  <button class="seg-btn" data-font-val="serif">明體</button>
+                </div>
+              </div>
+              <div class="popover-row">
+                <span class="popover-label">字級 <strong id="font-size-val">17px</strong></span>
+                <div class="stepper">
+                  <button id="btn-font-dec" class="step-btn" aria-label="縮小字體">A-</button>
+                  <button id="btn-font-inc" class="step-btn" aria-label="放大字體">A+</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <a id="btn-open-original" class="icon-btn" href="#" target="_blank" rel="noopener noreferrer" title="在新分頁開啟原文 (o)" aria-label="開啟原文">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+          </a>
+        </div>
+      </div>
+
+      <!-- Empty Welcome State -->
+      <div id="reader-empty" class="reader-empty">
+        <div class="empty-card">
+          <div class="empty-icon">
+            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 11a9 9 0 0 1 9 9" />
+              <path d="M4 4a16 16 0 0 1 16 16" />
+              <circle cx="5" cy="19" r="1.5" fill="currentColor" />
+            </svg>
+          </div>
+          <h2>Folio RSS 閱讀器</h2>
+          <p>已為您載入 <strong>22 個 Inoreader 訂閱源</strong>。點選左側文章開始閱讀，支援一鍵<strong>載入完整內容</strong>與<strong>沉浸式雙語翻譯</strong>。</p>
+          <div class="empty-tips">
+            <span><kbd>j</kbd> / <kbd>k</kbd> 切換文章</span>
+            <span><kbd>f</kbd> 載入全文</span>
+            <span><kbd>t</kbd> 雙語翻譯</span>
+            <span><kbd>r</kbd> 同步更新</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Article Scroll Container -->
+      <div id="reader-scroll" class="reader-scroll hidden">
+        <div class="article-container">
+          <header class="article-header">
+            <div class="article-meta-top">
+              <span id="reader-feed-title" class="meta-feed"></span>
+              <span id="reader-fulltext-badge" class="meta-pill success hidden">已載入完整內容</span>
+              <span id="reader-lang-badge" class="meta-pill hidden"></span>
+            </div>
+            <h1 id="reader-title" class="article-title"></h1>
+            <div class="article-meta-bottom">
+              <span id="reader-author"></span>
+              <span class="meta-dot">·</span>
+              <time id="reader-date"></time>
+              <span class="meta-dot">·</span>
+              <span id="reader-reading-time"></span>
+            </div>
+          </header>
+
+          <!-- Optional AI Summary Box -->
+          <div id="ai-summary-box" class="ai-summary-box hidden">
+            <div class="ai-summary-header">
+              <span>AI 重點摘要</span>
+              <button id="btn-close-summary" class="icon-btn small" aria-label="關閉摘要">✕</button>
+            </div>
+            <div id="ai-summary-content" class="ai-summary-content"></div>
+          </div>
+
+          <!-- Article Body (semantic <article> with lang for Safari & Apple Intelligence Writing Tools) -->
+          <article id="reader-body" class="article-body"></article>
+
+          <!-- Excerpt Callout Banner -->
+          <div id="excerpt-banner" class="excerpt-banner hidden">
+            <div class="excerpt-banner-text">
+              <strong>這篇文章在 RSS 中似乎僅提供摘要</strong>
+              <span>可直接從原文網站擷取完整內文與圖片，或開啟原網頁閱讀。</span>
+            </div>
+            <button id="btn-banner-fulltext" class="primary-btn small">載入完整內容</button>
+          </div>
+
+          <!-- Article Footer Nav -->
+          <footer class="article-footer">
+            <button id="btn-prev-article" class="ghost-btn">← 上一篇</button>
+            <a id="footer-original-link" class="ghost-btn" href="#" target="_blank" rel="noopener noreferrer">前往原文網站 ↗</a>
+            <button id="btn-next-article" class="ghost-btn">下一篇 →</button>
+          </footer>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- ==================== SETTINGS MODAL ==================== -->
+  <div id="modal-settings" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="modal-card modal-lg">
+      <div class="modal-header">
+        <h2 id="settings-modal-title">設定</h2>
+        <button class="icon-btn modal-close" data-close="modal-settings" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body">
+        <!-- Translation Section -->
+        <section class="settings-section">
+          <h3>翻譯設定</h3>
+
+          <!-- Browser / Apple Intelligence Info Banner -->
+          <div id="browser-ai-notice" class="info-callout"></div>
+
+          <div class="form-grid">
+            <label class="form-field">
+              <span>翻譯引擎</span>
+              <select id="set-translation-engine">
+                <option value="google">Google 免費翻譯（免設定、全瀏覽器可用，推薦）</option>
+                <option value="chrome-ai">瀏覽器內建離線 AI（Chrome 138+ / Edge 148+ Translator API）</option>
+                <option value="mymemory">MyMemory 免費翻譯（備援）</option>
+                <option value="ai-api">自訂 AI API（Gemini / OpenAI / 本機 Ollama）</option>
+              </select>
+            </label>
+
+            <label class="form-field">
+              <span>目標語言</span>
+              <select id="set-target-lang">
+                <option value="zh-TW">繁體中文 (zh-TW)</option>
+                <option value="zh-CN">簡體中文 (zh-CN)</option>
+                <option value="en">English (en)</option>
+                <option value="ja">日本語 (ja)</option>
+              </select>
+            </label>
+
+            <label class="form-field">
+              <span>開啟翻譯時的預設顯示模式</span>
+              <select id="set-default-mode">
+                <option value="bilingual">沉浸式雙語對照（原文 + 譯文）</option>
+                <option value="translated">僅顯示譯文</option>
+              </select>
+            </label>
+
+            <label class="form-checkbox">
+              <input type="checkbox" id="set-auto-translate" />
+              <span>閱讀外文文章時自動套用翻譯</span>
+            </label>
+          </div>
+        </section>
+
+        <!-- AI API Section (BYOK) -->
+        <section class="settings-section">
+          <div class="section-title-row">
+            <h3>AI 翻譯與重點摘要設定（選填，僅存於本機瀏覽器）</h3>
+            <div class="preset-chips">
+              <button type="button" class="mini-chip" data-ai-preset="gemini">Gemini</button>
+              <button type="button" class="mini-chip" data-ai-preset="openai">OpenAI</button>
+              <button type="button" class="mini-chip" data-ai-preset="ollama">本機 Ollama</button>
+            </div>
+          </div>
+
+          <div class="form-grid">
+            <label class="form-field full">
+              <span>API Endpoint（OpenAI Chat Completions 相容格式）</span>
+              <input id="set-ai-endpoint" type="url" placeholder="https://generativelanguage.googleapis.com/v1beta/openai/chat/completions" />
+            </label>
+            <label class="form-field">
+              <span>API Key（本機 Ollama 可留空）</span>
+              <input id="set-ai-key" type="password" placeholder="sk-... 或 AIza..." autocomplete="off" />
+            </label>
+            <label class="form-field">
+              <span>模型名稱</span>
+              <input id="set-ai-model" type="text" placeholder="gemini-2.5-flash" />
+            </label>
+          </div>
+
+          <div class="inline-action-row">
+            <button type="button" id="btn-test-ai" class="secondary-btn small">測試 AI 連線</button>
+            <span id="ai-test-result" class="muted-text"></span>
+          </div>
+        </section>
+
+        <!-- Proxy Section -->
+        <section class="settings-section">
+          <h3>CORS 代理與抓取設定</h3>
+          <p class="field-hint">
+            預設會自動輪詢公共代理（AllOrigins、CodeTabs、CorsProxy、RSS2JSON）並記錄健康度。若您自建了 Cloudflare Worker 代理，可在此填入以優先使用。
+          </p>
+          <div class="form-grid">
+            <label class="form-field full">
+              <span>自訂 CORS Proxy URL（選填，支援 <code>{url}</code> 佔位符或直接接在尾端）</span>
+              <input id="set-custom-proxy" type="url" placeholder="例如：https://my-rss-proxy.workers.dev/?url=" />
+            </label>
+          </div>
+        </section>
+
+        <!-- Data Management -->
+        <section class="settings-section">
+          <h3>資料與快取管理</h3>
+          <div class="button-row">
+            <button type="button" id="btn-clear-cache" class="secondary-btn">清除文章 / 全文 / 翻譯快取</button>
+            <button type="button" id="btn-reset-feeds" class="danger-btn">重設回預設 22 個訂閱源</button>
+          </div>
+        </section>
+      </div>
+      <div class="modal-footer">
+        <button class="ghost-btn modal-close" data-close="modal-settings">取消</button>
+        <button id="btn-save-settings" class="primary-btn">儲存設定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== ADD FEED MODAL ==================== -->
+  <div id="modal-add-feed" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="add-feed-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="add-feed-title">新增訂閱源</h2>
+        <button class="icon-btn modal-close" data-close="modal-add-feed" aria-label="關閉">✕</button>
+      </div>
+      <form id="form-add-feed" class="modal-body">
+        <label class="form-field full">
+          <span>RSS / Atom 網址 *</span>
+          <input id="input-feed-url" type="url" required placeholder="https://example.com/feed.xml" />
+        </label>
+        <label class="form-field full">
+          <span>自訂名稱（選填，留空則自動使用網域名稱）</span>
+          <input id="input-feed-title" type="text" placeholder="例如：Tech Blog" />
+        </label>
+        <label class="form-field full">
+          <span>分類資料夾</span>
+          <input id="input-feed-category" type="text" list="category-suggestions" value="未分類" />
+          <datalist id="category-suggestions"></datalist>
+        </label>
+        <div class="modal-footer flush">
+          <button type="button" class="ghost-btn modal-close" data-close="modal-add-feed">取消</button>
+          <button type="submit" class="primary-btn">加入並同步</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== SHORTCUTS MODAL ==================== -->
+  <div id="modal-shortcuts" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="shortcuts-title">鍵盤快捷鍵</h2>
+        <button class="icon-btn modal-close" data-close="modal-shortcuts" aria-label="關閉">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="shortcut-list">
+          <div class="shortcut-item"><span>下一篇文章</span><kbd>j</kbd></div>
+          <div class="shortcut-item"><span>上一篇文章</span><kbd>k</kbd></div>
+          <div class="shortcut-item"><span>載入完整內容 / 切回摘要</span><kbd>f</kbd></div>
+          <div class="shortcut-item"><span>切換翻譯模式（原文 / 雙語 / 譯文）</span><kbd>t</kbd></div>
+          <div class="shortcut-item"><span>收藏 / 取消收藏</span><kbd>s</kbd></div>
+          <div class="shortcut-item"><span>標記已讀 / 未讀</span><kbd>m</kbd></div>
+          <div class="shortcut-item"><span>在新分頁開啟原文</span><kbd>o</kbd></div>
+          <div class="shortcut-item"><span>同步全部訂閱源</span><kbd>r</kbd></div>
+          <div class="shortcut-item"><span>聚焦搜尋列</span><kbd>/</kbd></div>
+          <div class="shortcut-item"><span>關閉視窗</span><kbd>Esc</kbd></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification Container -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

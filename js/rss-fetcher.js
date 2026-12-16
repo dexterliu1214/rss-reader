@@ -1,0 +1,575 @@
+/**
+ * Pure-Browser RSS / Atom Fetcher, Multi-Proxy Waterfall & HTML Sanitizer
+ */
+
+const BUILTIN_PROXIES = [
+  {
+    name: 'allorigins',
+    type: 'raw',
+    buildUrl: (url) => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
+  },
+  {
+    name: 'codetabs',
+    type: 'raw',
+    buildUrl: (url) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`,
+  },
+  {
+    name: 'corsproxy',
+    type: 'raw',
+    buildUrl: (url) => `https://corsproxy.io/?url=${encodeURIComponent(url)}`,
+  },
+  {
+    name: 'rss2json',
+    type: 'rss2json',
+    buildUrl: (url) => `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(url)}`,
+  },
+];
+
+// Session-level health scores to prefer fast, working proxies automatically
+const proxyHealth = new Map(BUILTIN_PROXIES.map((p) => [p.name, 0]));
+
+function getOrderedProxies(customProxyUrl) {
+  const list = [];
+  if (customProxyUrl && customProxyUrl.trim()) {
+    const trimmed = customProxyUrl.trim();
+    list.push({
+      name: 'custom',
+      type: 'raw',
+      buildUrl: (url) =>
+        trimmed.includes('{url}')
+          ? trimmed.replace('{url}', encodeURIComponent(url))
+          : `${trimmed}${encodeURIComponent(url)}`,
+    });
+  }
+  const sorted = [...BUILTIN_PROXIES].sort(
+    (a, b) => (proxyHealth.get(b.name) || 0) - (proxyHealth.get(a.name) || 0)
+  );
+  return [...list, ...sorted];
+}
+
+async function fetchWithTimeout(url, timeoutMs = 12000, acceptHeader = null, externalSignal = null) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        Accept:
+          acceptHeader ||
+          'application/rss+xml, application/atom+xml, application/xml, text/xml, application/json, */*',
+      },
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    return await res.text();
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
+/**
+ * Fetch an arbitrary web page (HTML) via raw CORS proxies with fallback.
+ */
+export async function fetchHtmlViaProxy(pageUrl, options = {}) {
+  const { customProxyUrl = '', timeoutMs = 14000, signal = null } = options;
+  const proxies = getOrderedProxies(customProxyUrl).filter((p) => p.type === 'raw');
+  const errors = [];
+
+  for (const proxy of proxies) {
+    if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    try {
+      const targetUrl = proxy.buildUrl(pageUrl);
+      const html = await fetchWithTimeout(
+        targetUrl,
+        timeoutMs,
+        'text/html, application/xhtml+xml, */*',
+        signal
+      );
+      if (!html || html.trim().length < 200) {
+        throw new Error('回傳內容過短');
+      }
+      if (proxy.name !== 'custom') {
+        proxyHealth.set(proxy.name, Math.min((proxyHealth.get(proxy.name) || 0) + 1, 10));
+      }
+      return { html, proxyUsed: proxy.name };
+    } catch (err) {
+      if (err.name === 'AbortError' && signal && signal.aborted) throw err;
+      errors.push(`${proxy.name}: ${err.message}`);
+      if (proxy.name !== 'custom') {
+        proxyHealth.set(proxy.name, Math.max((proxyHealth.get(proxy.name) || 0) - 1, -10));
+      }
+    }
+  }
+  throw new Error(`無法透過代理抓取原文頁面（${errors.join(' | ')}）`);
+}
+
+/**
+ * Fetch and parse a single RSS/Atom feed using the multi-proxy waterfall.
+ */
+export async function fetchFeed(feed, options = {}) {
+  const { customProxyUrl = '', timeoutMs = 12000 } = options;
+  const proxies = getOrderedProxies(customProxyUrl);
+  const errors = [];
+
+  for (const proxy of proxies) {
+    try {
+      const targetUrl = proxy.buildUrl(feed.xmlUrl);
+      const text = await fetchWithTimeout(targetUrl, timeoutMs);
+
+      let items;
+      if (proxy.type === 'rss2json') {
+        const json = JSON.parse(text);
+        if (json.status !== 'ok' || !Array.isArray(json.items)) {
+          throw new Error(json.message || 'rss2json returned non-ok status');
+        }
+        items = normalizeRss2JsonItems(json.items, feed);
+      } else {
+        // Basic validation that response isn't an HTML error page
+        const trimmed = text.trim();
+        if (
+          !trimmed ||
+          (/^<!doctype html/i.test(trimmed) && !trimmed.includes('<rss') && !trimmed.includes('<feed'))
+        ) {
+          throw new Error('Proxy returned HTML instead of XML');
+        }
+        items = parseFeedXml(trimmed, feed);
+      }
+
+      if (proxy.name !== 'custom') {
+        proxyHealth.set(proxy.name, Math.min((proxyHealth.get(proxy.name) || 0) + 1, 10));
+      }
+
+      return {
+        ok: true,
+        feedId: feed.id,
+        proxyUsed: proxy.name,
+        items,
+      };
+    } catch (err) {
+      errors.push(`${proxy.name}: ${err.message}`);
+      if (proxy.name !== 'custom') {
+        proxyHealth.set(proxy.name, Math.max((proxyHealth.get(proxy.name) || 0) - 2, -10));
+      }
+    }
+  }
+
+  return {
+    ok: false,
+    feedId: feed.id,
+    error: errors.join(' | '),
+    items: [],
+  };
+}
+
+/**
+ * Fetch multiple feeds with controlled concurrency so we don't trigger proxy rate limits.
+ */
+export async function fetchFeedsBatch(feeds, options = {}, onProgress = () => {}) {
+  const concurrency = options.concurrency || 4;
+  const results = [];
+  let completed = 0;
+  let cursor = 0;
+
+  async function worker() {
+    while (cursor < feeds.length) {
+      const idx = cursor++;
+      const feed = feeds[idx];
+      const res = await fetchFeed(feed, options);
+      results.push(res);
+      completed++;
+      onProgress({
+        completed,
+        total: feeds.length,
+        feed,
+        result: res,
+      });
+    }
+  }
+
+  const workers = Array.from({ length: Math.min(concurrency, feeds.length) }, () => worker());
+  await Promise.all(workers);
+  return results;
+}
+
+// ---------------- XML & JSON Parsers ----------------
+
+function getElementText(parent, selectors) {
+  for (const sel of selectors) {
+    // Handle namespaced tags like content:encoded or dc:creator reliably
+    if (sel.includes(':')) {
+      const [prefix, local] = sel.split(':');
+      const byTag = parent.getElementsByTagName(sel);
+      if (byTag.length && byTag[0].textContent) return byTag[0].textContent.trim();
+      const byNS = parent.getElementsByTagNameNS('*', local);
+      if (byNS.length && byNS[0].textContent) return byNS[0].textContent.trim();
+    } else {
+      const el = parent.querySelector(sel);
+      if (el && el.textContent) return el.textContent.trim();
+    }
+  }
+  return '';
+}
+
+function getAtomLink(entry) {
+  const links = Array.from(entry.querySelectorAll('link'));
+  const alternate = links.find((l) => l.getAttribute('rel') === 'alternate' && l.getAttribute('href'));
+  if (alternate) return alternate.getAttribute('href').trim();
+  const anyHref = links.find((l) => l.getAttribute('href'));
+  if (anyHref) return anyHref.getAttribute('href').trim();
+  const textLink = links.find((l) => l.textContent && l.textContent.trim());
+  return textLink ? textLink.textContent.trim() : '';
+}
+
+function extractMediaThumbnail(node) {
+  const mediaThumb = node.getElementsByTagNameNS('*', 'thumbnail');
+  if (mediaThumb.length) {
+    const u = mediaThumb[0].getAttribute('url');
+    if (u) return u;
+  }
+  const mediaContent = node.getElementsByTagNameNS('*', 'content');
+  for (const el of Array.from(mediaContent)) {
+    const type = el.getAttribute('type') || '';
+    const medium = el.getAttribute('medium') || '';
+    const u = el.getAttribute('url');
+    if (u && (medium === 'image' || type.startsWith('image/'))) return u;
+  }
+  const enclosure = node.querySelector('enclosure');
+  if (enclosure) {
+    const type = enclosure.getAttribute('type') || '';
+    const u = enclosure.getAttribute('url');
+    if (u && type.startsWith('image/')) return u;
+  }
+  return '';
+}
+
+export function parseFeedXml(xmlText, feed) {
+  // Strip UTF-8 BOM & leading noise before <?xml or root tag
+  const cleaned = xmlText.replace(/^\uFEFF/, '').trim();
+  const parser = new DOMParser();
+  let doc = parser.parseFromString(cleaned, 'text/xml');
+
+  if (doc.querySelector('parsererror')) {
+    // Fallback: sanitize stray bare ampersands and retry
+    const fixed = cleaned.replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/g, '&amp;');
+    doc = parser.parseFromString(fixed, 'text/xml');
+    if (doc.querySelector('parsererror')) {
+      throw new Error('XML parse error');
+    }
+  }
+
+  const isAtom = doc.documentElement && doc.documentElement.localName === 'feed';
+  const nodes = isAtom
+    ? Array.from(doc.querySelectorAll('entry'))
+    : Array.from(doc.querySelectorAll('item'));
+
+  const baseUrl = feed.htmlUrl || feed.xmlUrl;
+
+  return nodes.slice(0, 40).map((node, index) => {
+    const rawTitle = decodeHtmlEntities(getElementText(node, ['title'])) || '（無標題）';
+    const link = resolveUrl(
+      isAtom ? getAtomLink(node) : getElementText(node, ['link', 'guid']),
+      baseUrl
+    );
+    const guid =
+      getElementText(node, ['id', 'guid']) || link || `${feed.id}-${index}-${rawTitle.slice(0, 32)}`;
+
+    let rawContent = '';
+    if (isAtom) {
+      const contentEl = node.querySelector('content');
+      const summaryEl = node.querySelector('summary');
+      rawContent =
+        (contentEl && contentEl.textContent) || (summaryEl && summaryEl.textContent) || '';
+    } else {
+      rawContent =
+        getElementText(node, ['content:encoded', 'description', 'summary']) || '';
+    }
+
+    const author =
+      getElementText(node, ['dc:creator', 'author > name', 'author', 'creator']) || feed.title;
+
+    const dateStr = getElementText(node, [
+      'pubDate',
+      'published',
+      'updated',
+      'dc:date',
+      'date',
+    ]);
+    const publishedAt = parseDateSafe(dateStr);
+
+    const sanitizedHtml = sanitizeArticleHtml(rawContent, link || baseUrl);
+    const plainText = extractPlainText(sanitizedHtml);
+    const excerpt = plainText.slice(0, 200) + (plainText.length > 200 ? '…' : '');
+    const thumbnail = resolveUrl(
+      extractMediaThumbnail(node) || extractFirstImage(sanitizedHtml),
+      link || baseUrl
+    );
+
+    const lang = detectTextLanguage(`${rawTitle} ${plainText.slice(0, 400)}`);
+    const readingMinutes = estimateReadingMinutes(plainText);
+
+    return {
+      id: hashId(`${feed.id}::${guid}`),
+      feedId: feed.id,
+      feedTitle: feed.title,
+      feedCategory: feed.category || '未分類',
+      title: rawTitle.trim(),
+      link,
+      author: cleanAuthor(author),
+      publishedAt,
+      contentHtml: sanitizedHtml,
+      excerpt,
+      thumbnail,
+      lang,
+      readingMinutes,
+    };
+  });
+}
+
+function normalizeRss2JsonItems(items, feed) {
+  const baseUrl = feed.htmlUrl || feed.xmlUrl;
+  return items.slice(0, 40).map((item, index) => {
+    const rawTitle = decodeHtmlEntities(item.title || '') || '（無標題）';
+    const link = resolveUrl(item.link || '', baseUrl);
+    const guid = item.guid || link || `${feed.id}-${index}`;
+    const rawContent = item.content || item.description || '';
+    const sanitizedHtml = sanitizeArticleHtml(rawContent, link || baseUrl);
+    const plainText = extractPlainText(sanitizedHtml);
+    const excerpt = plainText.slice(0, 200) + (plainText.length > 200 ? '…' : '');
+    const thumbnail = resolveUrl(
+      item.thumbnail ||
+        (item.enclosure && item.enclosure.link && (item.enclosure.type || '').startsWith('image/')
+          ? item.enclosure.link
+          : '') ||
+        extractFirstImage(sanitizedHtml),
+      link || baseUrl
+    );
+    const lang = detectTextLanguage(`${rawTitle} ${plainText.slice(0, 400)}`);
+    const readingMinutes = estimateReadingMinutes(plainText);
+
+    return {
+      id: hashId(`${feed.id}::${guid}`),
+      feedId: feed.id,
+      feedTitle: feed.title,
+      feedCategory: feed.category || '未分類',
+      title: rawTitle.trim(),
+      link,
+      author: cleanAuthor(item.author || feed.title),
+      publishedAt: parseDateSafe(item.pubDate),
+      contentHtml: sanitizedHtml,
+      excerpt,
+      thumbnail,
+      lang,
+      readingMinutes,
+    };
+  });
+}
+
+// ---------------- Sanitization & Utilities ----------------
+
+const ALLOWED_TAGS = new Set([
+  'p', 'br', 'hr',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'ul', 'ol', 'li', 'dl', 'dt', 'dd',
+  'blockquote', 'pre', 'code', 'kbd', 'samp',
+  'strong', 'b', 'em', 'i', 'u', 's', 'del', 'ins', 'mark', 'sub', 'sup', 'small',
+  'a', 'img', 'figure', 'figcaption', 'picture', 'source',
+  'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption',
+  'div', 'section', 'article', 'span', 'details', 'summary', 'video', 'audio',
+]);
+
+const DROP_WITH_CONTENT_TAGS = new Set([
+  'script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'textarea', 'select', 'noscript', 'svg',
+]);
+
+export function sanitizeArticleHtml(html, baseUrl = '') {
+  if (!html) return '';
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(`<div>${html}</div>`, 'text/html');
+  const root = doc.body.firstElementChild;
+  if (!root) return '';
+
+  function cleanNode(node) {
+    const children = Array.from(node.childNodes);
+    for (const child of children) {
+      if (child.nodeType === Node.COMMENT_NODE) {
+        child.remove();
+        continue;
+      }
+      if (child.nodeType !== Node.ELEMENT_NODE) continue;
+
+      const tag = child.tagName.toLowerCase();
+      if (DROP_WITH_CONTENT_TAGS.has(tag)) {
+        child.remove();
+        continue;
+      }
+
+      if (!ALLOWED_TAGS.has(tag)) {
+        // Unwrap disallowed container tags while preserving their text/safe children
+        cleanNode(child);
+        while (child.firstChild) {
+          node.insertBefore(child.firstChild, child);
+        }
+        child.remove();
+        continue;
+      }
+
+      // Filter attributes
+      for (const attr of Array.from(child.attributes)) {
+        const name = attr.name.toLowerCase();
+        const val = attr.value.trim();
+        if (name.startsWith('on') || name === 'style' || name === 'class' || name === 'id') {
+          child.removeAttribute(attr.name);
+          continue;
+        }
+        if (tag === 'a' && name === 'href') {
+          if (/^\s*javascript:/i.test(val) || /^\s*data:/i.test(val)) {
+            child.removeAttribute('href');
+          } else {
+            child.setAttribute('href', resolveUrl(val, baseUrl));
+            child.setAttribute('target', '_blank');
+            child.setAttribute('rel', 'noopener noreferrer');
+          }
+          continue;
+        }
+        if ((tag === 'img' || tag === 'source' || tag === 'video' || tag === 'audio') && name === 'src') {
+          if (/^\s*javascript:/i.test(val)) {
+            child.removeAttribute('src');
+          } else {
+            child.setAttribute('src', resolveUrl(val, baseUrl));
+          }
+          continue;
+        }
+        if (tag === 'img' && (name === 'data-src' || name === 'data-original')) {
+          if (!child.getAttribute('src') && val) {
+            child.setAttribute('src', resolveUrl(val, baseUrl));
+          }
+          child.removeAttribute(attr.name);
+          continue;
+        }
+        const safeAttrs = new Set(['alt', 'title', 'width', 'height', 'colspan', 'rowspan', 'controls', 'type']);
+        if (!safeAttrs.has(name)) {
+          child.removeAttribute(attr.name);
+        }
+      }
+
+      if (tag === 'img') {
+        const src = child.getAttribute('src') || '';
+        const w = parseInt(child.getAttribute('width') || '0', 10);
+        const h = parseInt(child.getAttribute('height') || '0', 10);
+        // Strip 1x1 tracking pixels and feedburner trackers
+        if (!src || (w > 0 && w <= 2 && h > 0 && h <= 2) || src.includes('feeds.feedburner.com/~r/')) {
+          child.remove();
+          continue;
+        }
+        child.setAttribute('loading', 'lazy');
+        child.setAttribute('referrerpolicy', 'no-referrer');
+        child.removeAttribute('width');
+        child.removeAttribute('height');
+      }
+
+      cleanNode(child);
+    }
+  }
+
+  cleanNode(root);
+  return root.innerHTML.trim();
+}
+
+function extractFirstImage(sanitizedHtml) {
+  if (!sanitizedHtml) return '';
+  const match = sanitizedHtml.match(/<img[^>]+src="([^"]+)"/i);
+  if (!match) return '';
+  const url = match[1];
+  if (url.startsWith('data:image/gif') || url.includes('emoji') || url.includes('avatar')) {
+    return '';
+  }
+  return url;
+}
+
+function extractPlainText(html) {
+  if (!html) return '';
+  const div = document.createElement('div');
+  div.innerHTML = html;
+  return (div.textContent || '').replace(/\s+/g, ' ').trim();
+}
+
+function decodeHtmlEntities(str) {
+  if (!str) return '';
+  const txt = document.createElement('textarea');
+  txt.innerHTML = str;
+  return txt.value;
+}
+
+function resolveUrl(url, base) {
+  if (!url) return '';
+  const trimmed = url.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('//')) return 'https:' + trimmed;
+  try {
+    return new URL(trimmed, base).href;
+  } catch {
+    return trimmed;
+  }
+}
+
+function parseDateSafe(str) {
+  if (!str) return Date.now();
+  // rss2json sometimes uses "YYYY-MM-DD HH:mm:ss" (UTC)
+  const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(str.trim())
+    ? str.trim().replace(' ', 'T') + 'Z'
+    : str;
+  const ts = Date.parse(normalized);
+  return Number.isNaN(ts) ? Date.now() : ts;
+}
+
+function cleanAuthor(author) {
+  if (!author) return '';
+  return author.replace(/\s*<[^>]+>\s*/g, '').trim().slice(0, 60);
+}
+
+export function detectTextLanguage(text) {
+  if (!text) return 'en';
+  const cleaned = text.replace(/https?:\/\/\S+/g, '').replace(/[\d\s\p{P}\p{S}]/gu, '');
+  if (!cleaned) return 'en';
+  const kana = (cleaned.match(/[\u3040-\u30ff]/g) || []).length;
+  const cjk = (cleaned.match(/[\u4e00-\u9fff\u3400-\u4dbf]/g) || []).length;
+  if (kana >= 4 && kana / cleaned.length > 0.08) return 'ja';
+  if (cjk >= 4 && cjk / cleaned.length > 0.15) return 'zh';
+  return 'en';
+}
+
+function estimateReadingMinutes(text) {
+  if (!text) return 1;
+  const cjk = (text.match(/[\u4e00-\u9fff\u3400-\u4dbf]/g) || []).length;
+  const words = text
+    .replace(/[\u4e00-\u9fff\u3400-\u4dbf]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean).length;
+  const minutes = cjk / 350 + words / 220;
+  return Math.max(1, Math.round(minutes));
+}
+
+function hashId(str) {
+  let h1 = 0xdeadbeef ^ str.length;
+  let h2 = 0x41c6ce57 ^ str.length;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 'art-' + (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
