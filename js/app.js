@@ -18,7 +18,12 @@ import {
 } from './storage.js';
 import { parseOPML, exportOPML, generateFeedId } from './opml.js';
 import { categorizeFeed, autoCategorizeFeeds } from './categorizer.js';
-import { fetchFeed, fetchFeedsBatch } from './rss-fetcher.js';
+import {
+  fetchFeed,
+  fetchFeedsBatch,
+  mergeFeedArticles,
+  fetchOlderArticles,
+} from './rss-fetcher.js';
 import { fetchFullArticle, isLikelyExcerpt } from './fulltext.js';
 import {
   detectBrowserCapabilities,
@@ -38,6 +43,8 @@ const state = {
   settings: null,
   articlesByFeed: new Map(), // feedId -> Article[]
   feedErrors: new Map(), // feedId -> error string
+  feedCursors: new Map(), // feedId -> older-articles pagination cursor
+  isLoadingOlder: false,
   readIds: new Set(),
   starredIds: new Set(),
   collapsedCats: new Set(),
@@ -295,8 +302,10 @@ async function syncAllFeeds() {
         if (result.ok) {
           okCount++;
           state.feedErrors.delete(feed.id);
-          state.articlesByFeed.set(feed.id, result.items);
-          await saveFeedArticles(feed.id, result.items, { proxyUsed: result.proxyUsed });
+          const prev = state.articlesByFeed.get(feed.id) || [];
+          const { merged } = mergeFeedArticles(prev, result.items);
+          state.articlesByFeed.set(feed.id, merged);
+          await saveFeedArticles(feed.id, merged, { proxyUsed: result.proxyUsed });
         } else {
           failCount++;
           state.feedErrors.set(feed.id, result.error || '同步失敗');
@@ -342,11 +351,18 @@ async function syncSingleFeed(feed) {
 
   if (res.ok) {
     state.feedErrors.delete(feed.id);
-    state.articlesByFeed.set(feed.id, res.items);
-    await saveFeedArticles(feed.id, res.items, { proxyUsed: res.proxyUsed });
+    const prev = state.articlesByFeed.get(feed.id) || [];
+    const { merged, addedCount } = mergeFeedArticles(prev, res.items);
+    state.articlesByFeed.set(feed.id, merged);
+    await saveFeedArticles(feed.id, merged, { proxyUsed: res.proxyUsed });
     renderSidebar();
     renderArticleList();
-    showToast(`「${feed.title}」已更新（${res.items.length} 篇文章）`, 'success');
+    showToast(
+      addedCount > 0
+        ? `「${feed.title}」已更新（新增 ${addedCount} 篇，共 ${merged.length} 篇）`
+        : `「${feed.title}」已是最新（共 ${merged.length} 篇）`,
+      'success'
+    );
   } else {
     state.feedErrors.set(feed.id, res.error || '抓取失敗');
     renderSidebar();
@@ -568,9 +584,145 @@ function renderArticleList() {
   }
 
   dom.articleList.appendChild(frag);
+  renderListLoadMoreFooter();
 
   if (state.settings.translateListTitles) {
     translateVisibleListTitles(articles);
+  }
+}
+
+function renderListLoadMoreFooter() {
+  if (state.feeds.length === 0 || state.activeView === 'starred' || state.searchQuery.trim()) {
+    return;
+  }
+
+  const footer = document.createElement('div');
+  footer.className = 'list-load-more';
+
+  if (state.activeView === 'feed' && state.activeFeedId) {
+    const feed = state.feeds.find((f) => f.id === state.activeFeedId);
+    if (!feed) return;
+    const cursor = state.feedCursors.get(feed.id);
+
+    if (cursor?.exhausted) {
+      footer.innerHTML = `
+        <span class="load-more-note">已達此訂閱源可抓取的最早文章（已同步文章會保留累積）</span>
+        ${
+          feed.htmlUrl
+            ? `<a class="load-more-link" href="${escapeHtml(feed.htmlUrl)}" target="_blank" rel="noopener noreferrer">前往原網站看更多存檔 ↗</a>`
+            : ''
+        }
+      `;
+    } else {
+      const btn = document.createElement('button');
+      btn.className = 'secondary-btn load-more-btn';
+      btn.disabled = state.isLoadingOlder;
+      btn.textContent = state.isLoadingOlder ? '正在載入更早文章…' : '載入更早文章';
+      btn.addEventListener('click', () => loadOlderForSingleFeed(feed));
+      footer.appendChild(btn);
+    }
+  } else {
+    // Smart views (all / unread / today)
+    const remaining = state.feeds.filter((f) => !state.feedCursors.get(f.id)?.exhausted);
+    if (remaining.length === 0) {
+      footer.innerHTML = '<span class="load-more-note">所有訂閱源皆已載入至目前可抓取的最早文章</span>';
+    } else {
+      const btn = document.createElement('button');
+      btn.className = 'secondary-btn load-more-btn';
+      btn.disabled = state.isLoadingOlder;
+      btn.textContent = state.isLoadingOlder
+        ? '正在載入更多歷史文章…'
+        : `載入更早文章（掃描 ${remaining.length} 個訂閱源）`;
+      btn.addEventListener('click', loadOlderForAllFeeds);
+      footer.appendChild(btn);
+    }
+  }
+
+  dom.articleList.appendChild(footer);
+}
+
+async function loadOlderForSingleFeed(feed) {
+  if (state.isLoadingOlder) return;
+  state.isLoadingOlder = true;
+  renderArticleList();
+
+  try {
+    const prev = state.articlesByFeed.get(feed.id) || [];
+    const cursor = state.feedCursors.get(feed.id) || {};
+    const res = await fetchOlderArticles(feed, prev, cursor, {
+      customProxyUrl: state.settings.customProxyUrl,
+      timeoutMs: state.settings.proxyTimeoutMs || 9000,
+    });
+
+    state.feedCursors.set(feed.id, res.cursor);
+    if (res.addedCount > 0) {
+      state.articlesByFeed.set(feed.id, res.merged);
+      await saveFeedArticles(feed.id, res.merged);
+      showToast(`已載入 ${res.addedCount} 篇「${feed.title}」的更早文章`, 'success');
+    } else if (res.cursor.exhausted) {
+      showToast(`「${feed.title}」已無更早可透過 RSS/API 抓取的文章`);
+    } else if (res.error) {
+      showToast(`載入失敗：${res.error}`, 'error');
+    }
+  } finally {
+    state.isLoadingOlder = false;
+    renderSidebar();
+    renderArticleList();
+  }
+}
+
+async function loadOlderForAllFeeds() {
+  if (state.isLoadingOlder) return;
+  const targets = state.feeds.filter((f) => !state.feedCursors.get(f.id)?.exhausted);
+  if (targets.length === 0) return;
+
+  state.isLoadingOlder = true;
+  renderArticleList();
+  dom.syncBar.classList.remove('hidden');
+  dom.syncProgressFill.style.width = '5%';
+  dom.syncStatusText.textContent = '正在載入更早的歷史文章…';
+  dom.syncStatusCount.textContent = `0 / ${targets.length}`;
+
+  let totalAdded = 0;
+  let completed = 0;
+  let idx = 0;
+
+  try {
+    async function worker() {
+      while (idx < targets.length) {
+        const feed = targets[idx++];
+        const prev = state.articlesByFeed.get(feed.id) || [];
+        const cursor = state.feedCursors.get(feed.id) || {};
+        const res = await fetchOlderArticles(feed, prev, cursor, {
+          customProxyUrl: state.settings.customProxyUrl,
+          timeoutMs: state.settings.proxyTimeoutMs || 9000,
+        });
+        state.feedCursors.set(feed.id, res.cursor);
+        if (res.addedCount > 0) {
+          totalAdded += res.addedCount;
+          state.articlesByFeed.set(feed.id, res.merged);
+          await saveFeedArticles(feed.id, res.merged);
+        }
+        completed++;
+        dom.syncProgressFill.style.width = `${Math.round((completed / targets.length) * 100)}%`;
+        dom.syncStatusText.textContent = `已掃描：${feed.title}`;
+        dom.syncStatusCount.textContent = `${completed} / ${targets.length}`;
+        renderSidebar();
+      }
+    }
+
+    await Promise.all(Array.from({ length: Math.min(3, targets.length) }, () => worker()));
+
+    if (totalAdded > 0) {
+      showToast(`已成功載入 ${totalAdded} 篇更早的歷史文章！`, 'success');
+    } else {
+      showToast('目前已載入各訂閱源可提供的全部歷史文章');
+    }
+  } finally {
+    state.isLoadingOlder = false;
+    renderSidebar();
+    renderArticleList();
+    setTimeout(() => dom.syncBar.classList.add('hidden'), 600);
   }
 }
 
@@ -1581,6 +1733,7 @@ function bindEvents() {
     if (!confirm('確定要清除所有文章、全文與翻譯快取嗎？（訂閱源與收藏記錄會保留）')) return;
     await clearAllCaches();
     state.articlesByFeed.clear();
+    state.feedCursors.clear();
     state.translatedTitles.clear();
     state.currentFullTextHtml = null;
     state.isShowingFullText = false;
@@ -1596,6 +1749,7 @@ function bindEvents() {
     state.feeds = resetFeedsToDefault();
     state.articlesByFeed.clear();
     state.feedErrors.clear();
+    state.feedCursors.clear();
     state.selectedArticleId = null;
     state.activeView = 'all';
     state.activeFeedId = null;
