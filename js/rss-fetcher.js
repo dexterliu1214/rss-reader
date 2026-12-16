@@ -808,7 +808,7 @@ export async function fetchOlderArticles(feed, existingItems = [], cursor = {}, 
     ? nextCursor.archiveNextUrl
     : getInitialArchiveUrl(feed);
 
-  if (archiveUrl && !nextCursor.archiveVisited.includes(archiveUrl) && nextCursor.archiveVisited.length < 8) {
+  if (archiveUrl && !nextCursor.archiveVisited.includes(archiveUrl) && nextCursor.archiveVisited.length < 24) {
     // Try up to 2 consecutive archive pages in one click if page 1 overlapped with RSS items
     let currentUrl = archiveUrl;
     for (let step = 0; step < 2 && currentUrl; step++) {
@@ -1180,14 +1180,54 @@ function parseArchivePageMarkdown(md, feed, pageUrl) {
     }
   }
 
-  // Discover "Older / Next page / 下一頁" pagination link on the same site
+  // Pattern 3: Dated list / archive lines containing both a date and a same-site link
+  // (e.g. Ruanyifeng archives `* 2026.12.04：[Title](url)`, JS Weekly `#815[Title](url)2026-12-15`, static blogs)
+  if (items.length < 6) {
+    const lines = body.split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed.length < 12) continue;
+      const lineDate = extractLooseDate(trimmed);
+      if (!lineDate) continue;
+      const linkMatches = Array.from(
+        trimmed.matchAll(/\[([^\]]{4,})\]\((https?:\/\/[^\s)]+)(?:\s+"[^"]*")?\)/g)
+      );
+      for (const lm of linkMatches) {
+        const title = decodeHtmlEntities(lm[1].replace(/\*\*/g, '').trim());
+        const link = lm[2].trim();
+        const norm = normalizeUrlForCompare(link);
+        if (!isSameSite(link) || isNavOrMetaUrl(link) || seen.has(norm)) continue;
+        if (/#comments?$/i.test(link) || /^(?:留言|评论|評論|comments?)/i.test(title)) continue;
+        seen.add(norm);
+        items.push({
+          id: hashId(`${feed.id}::${link}`),
+          feedId: feed.id,
+          feedTitle: feed.title,
+          feedCategory: feed.category || '未分類',
+          title,
+          link,
+          author: feed.title,
+          publishedAt: lineDate,
+          contentHtml: '',
+          excerpt: '',
+          thumbnail: '',
+          lang: detectTextLanguage(title),
+          readingMinutes: 1,
+        });
+        break;
+      }
+      if (items.length >= 60) break;
+    }
+  }
+
+  // Discover "Older / Next page / 上月 / Archive / All Issues / 更多文章" pagination link on the same site
   let nextUrl = '';
   const olderRe =
-    /\[([^\]]*(?:older|next\s*page|下一[页頁]|更早|早期文章|«\s*older)[^\]]*)\]\((https?:\/\/[^\s)]+)(?:\s+"([^"]*)")?\)/gi;
+    /\[([^\]]*(?:older|next\s*page|下一[页頁]|上月|更早|早期文章|«\s*older|更多文章|全部文章|all\s*issues|archive|存[档檔])[^\]]*)\]\((https?:\/\/[^\s)]+)(?:\s+"([^"]*)")?\)/gi;
   for (const m of body.matchAll(olderRe)) {
     const label = `${m[1]} ${m[3] || ''}`;
     const candidate = m[2].trim();
-    if (/newer|prev|上一[页頁]|comment/i.test(label)) continue;
+    if (/newer|下月|上一[页頁]|comment/i.test(label)) continue;
     if (!isSameSite(candidate) || candidate.includes('#')) continue;
     if (normalizeUrlForCompare(candidate) !== normalizeUrlForCompare(pageUrl)) {
       nextUrl = candidate;
@@ -1195,19 +1235,40 @@ function parseArchivePageMarkdown(md, feed, pageUrl) {
     }
   }
 
-  return { items: items.slice(0, 40), nextUrl };
+  // Fallback for archive index pages that link to YYYY/MM monthly archives (e.g. Ruanyifeng)
+  if (!nextUrl && items.length > 0) {
+    const oldestItem = items[items.length - 1];
+    const ymMatch = (oldestItem?.link || '').match(/^(https?:\/\/[^/]+(?:\/[^/]+)*\/\d{4}\/\d{2}\/)/);
+    if (ymMatch) {
+      const monthArchive = ymMatch[1];
+      if (normalizeUrlForCompare(monthArchive) !== normalizeUrlForCompare(pageUrl)) {
+        nextUrl = monthArchive;
+      }
+    }
+  }
+
+  return { items: items.slice(0, 60), nextUrl };
 }
 
 function extractLooseDate(text) {
   if (!text) return 0;
-  // ISO or YYYY-MM-DD HH:mm (e.g. Darkthread: 2026-12-14 11:00 PM)
-  const iso = text.match(/(\d{4}-\d{2}-\d{2}(?:[T\s]\d{1,2}:\d{2}(?:\s*[AP]M)?)?)/i);
-  if (iso) {
-    const ts = Date.parse(iso[1]);
-    if (!Number.isNaN(ts)) return ts;
+  // ISO or YYYY-MM-DD / YYYY.MM.DD / YYYY/MM/DD (with optional time)
+  const ymd = text.match(/(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?:[T\s](\d{1,2}):(\d{2})(?:\s*([AP]M))?)?/i);
+  if (ymd) {
+    const y = Number(ymd[1]);
+    const mo = Number(ymd[2]);
+    const d = Number(ymd[3]);
+    if (y >= 1995 && y <= 2100 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+      let h = ymd[4] ? Number(ymd[4]) : 12;
+      const mi = ymd[5] ? Number(ymd[5]) : 0;
+      const ampm = (ymd[6] || '').toUpperCase();
+      if (ampm === 'PM' && h < 12) h += 12;
+      if (ampm === 'AM' && h === 12) h = 0;
+      return new Date(y, mo - 1, d, h, mi).getTime();
+    }
   }
-  // Chinese date (e.g. Solidot: 2026年12月14日 23时23分)
-  const cn = text.match(/(\d{4})年(\d{1,2})月(\d{1,2})日(?:\s*(\d{1,2})[时時:](\d{1,2}))?/);
+  // Chinese date (e.g. 2026年12月 4日 or 2026年12月14日 23时23分)
+  const cn = text.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日(?:\s*(\d{1,2})\s*[时時:]\s*(\d{1,2}))?/);
   if (cn) {
     const y = Number(cn[1]);
     const mo = Number(cn[2]) - 1;
