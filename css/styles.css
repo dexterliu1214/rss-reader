@@ -2126,6 +2126,21 @@ kbd {
   display: inline-flex;
 }
 
+.sidebar-toggle-btn {
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+}
+
+.sidebar-toggle-btn:hover {
+  border-color: var(--border-strong);
+}
+
+.app-shell.sidebar-collapsed .sidebar-toggle-btn {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 @media (max-width: 1024px) {
   :root {
     --sidebar-width: 240px;

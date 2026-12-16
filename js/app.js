@@ -94,6 +94,7 @@ const dom = {
 
   btnRefreshAll: $('btn-refresh-all'),
   btnOpenSettings: $('btn-open-settings'),
+  btnCollapseSidebar: $('btn-collapse-sidebar'),
   btnAutoCategorize: $('btn-auto-categorize'),
   btnOpenAddFeed: $('btn-open-add-feed'),
   inputImportOpml: $('input-import-opml'),
@@ -1668,8 +1669,9 @@ function bindEvents() {
     applyAppearanceSettings();
   });
 
-  // Desktop sidebar collapse toggle
+  // Desktop sidebar collapse/expand toggles
   dom.btnToggleSidebar?.addEventListener('click', toggleSidebarCollapsed);
+  dom.btnCollapseSidebar?.addEventListener('click', toggleSidebarCollapsed);
 
   // Mobile navigation
   dom.btnMobileMenu.addEventListener('click', () => {
@@ -1832,12 +1834,13 @@ async function fetchTweetMeta(tweetId) {
       if (tw) {
         const videos = (tw.media?.videos || [])
           .map((v) => {
-            // Pick best reasonable MP4 variant (<= 1080p)
+            // Prefer fast-loading 720p MP4 (2-3 Mbps), fallback to best available MP4
             const mp4s = (v.variants || v.formats || [])
               .filter((f) => (f.content_type || f.container || '').includes('mp4') && f.url)
               .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+            const hd720 = mp4s.find((f) => (f.bitrate || 0) > 1000000 && (f.bitrate || 0) <= 3500000);
             return {
-              url: mp4s[0]?.url || v.url,
+              url: hd720?.url || mp4s[0]?.url || v.url,
               poster: v.thumbnail_url || '',
             };
           })
