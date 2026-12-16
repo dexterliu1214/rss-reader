@@ -201,15 +201,59 @@ a {
   background: var(--text-muted);
 }
 
-/* ==================== APP SHELL (3-PANE) ==================== */
+/* ==================== APP SHELL (3-PANE WITH RESIZERS) ==================== */
 
 .app-shell {
   display: grid;
-  grid-template-columns: var(--sidebar-width) var(--list-width) minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-width) 0px var(--list-width) 0px minmax(0, 1fr);
   height: 100vh;
   height: 100dvh;
   width: 100vw;
   overflow: hidden;
+}
+
+.pane-resizer {
+  position: relative;
+  width: 0;
+  height: 100%;
+  z-index: 25;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.pane-resizer::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+}
+
+.pane-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -1.5px;
+  width: 3px;
+  background: transparent;
+  transition: background 0.15s ease;
+}
+
+.pane-resizer:hover::after,
+.pane-resizer.dragging::after {
+  background: var(--accent);
+}
+
+body.is-resizing {
+  cursor: col-resize !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+body.is-resizing * {
+  cursor: col-resize !important;
 }
 
 /* ==================== LEFT SIDEBAR ==================== */
@@ -1841,6 +1885,10 @@ kbd {
 @media (max-width: 820px) {
   .mobile-only {
     display: inline-flex;
+  }
+
+  .pane-resizer {
+    display: none;
   }
 
   .app-shell {

@@ -71,6 +71,8 @@ const dom = {
   app: $('app'),
   sidebar: $('sidebar'),
   sidebarBackdrop: $('sidebar-backdrop'),
+  resizerSidebar: $('resizer-sidebar'),
+  resizerList: $('resizer-list'),
   feedsTree: $('feeds-tree'),
   feedTotalCount: $('feed-total-count'),
   countAll: $('count-all'),
@@ -1020,6 +1022,7 @@ function applyAppearanceSettings() {
   );
   document.documentElement.style.setProperty('--reader-size', `${s.fontSize || 17}px`);
   document.documentElement.style.setProperty('--reader-lh', String(s.lineHeight || 1.8));
+  applyPaneWidths();
   dom.fontSizeVal.textContent = `${s.fontSize || 17}px`;
 
   // Sync popover buttons
@@ -1028,6 +1031,95 @@ function applyAppearanceSettings() {
   });
   document.querySelectorAll('[data-font-val]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.fontVal === (s.fontFamily || 'sans'));
+  });
+}
+
+function clampPaneWidths(sidebarW, listW) {
+  const vw = window.innerWidth || 1280;
+  const minReader = 320;
+  const clampedSidebar = Math.round(Math.max(180, Math.min(440, sidebarW)));
+  const maxListAllowed = Math.max(240, Math.min(640, vw - clampedSidebar - minReader));
+  const clampedList = Math.round(Math.max(240, Math.min(maxListAllowed, listW)));
+  return { sidebarW: clampedSidebar, listW: clampedList };
+}
+
+function applyPaneWidths() {
+  const { sidebarW, listW } = clampPaneWidths(
+    state.settings.sidebarWidth || 256,
+    state.settings.listWidth || 360
+  );
+  document.documentElement.style.setProperty('--sidebar-width', `${sidebarW}px`);
+  document.documentElement.style.setProperty('--list-width', `${listW}px`);
+}
+
+function setupPaneResizers() {
+  function attachResizer(handleEl, target) {
+    if (!handleEl) return;
+    let dragging = false;
+    let startX = 0;
+    let startSidebar = 256;
+    let startList = 360;
+
+    handleEl.addEventListener('pointerdown', (e) => {
+      if (window.innerWidth <= 820) return;
+      dragging = true;
+      startX = e.clientX;
+      startSidebar = state.settings.sidebarWidth || 256;
+      startList = state.settings.listWidth || 360;
+      handleEl.classList.add('dragging');
+      document.body.classList.add('is-resizing');
+      handleEl.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    });
+
+    handleEl.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - startX;
+      if (target === 'sidebar') {
+        const next = clampPaneWidths(startSidebar + dx, state.settings.listWidth || 360);
+        state.settings.sidebarWidth = next.sidebarW;
+        state.settings.listWidth = next.listW;
+      } else {
+        const next = clampPaneWidths(state.settings.sidebarWidth || 256, startList + dx);
+        state.settings.listWidth = next.listW;
+      }
+      applyPaneWidths();
+    });
+
+    const stopDrag = (e) => {
+      if (!dragging) return;
+      dragging = false;
+      handleEl.classList.remove('dragging');
+      document.body.classList.remove('is-resizing');
+      try {
+        handleEl.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore if already released
+      }
+      saveSettings(state.settings);
+    };
+
+    handleEl.addEventListener('pointerup', stopDrag);
+    handleEl.addEventListener('pointercancel', stopDrag);
+
+    // Double-click to reset default width
+    handleEl.addEventListener('dblclick', () => {
+      if (target === 'sidebar') {
+        state.settings.sidebarWidth = 256;
+      } else {
+        state.settings.listWidth = 360;
+      }
+      saveSettings(state.settings);
+      applyPaneWidths();
+      showToast('已重設欄位預設寬度');
+    });
+  }
+
+  attachResizer(dom.resizerSidebar, 'sidebar');
+  attachResizer(dom.resizerList, 'list');
+
+  window.addEventListener('resize', () => {
+    if (window.innerWidth > 820) applyPaneWidths();
   });
 }
 
@@ -1421,6 +1513,9 @@ function bindEvents() {
 
   // Global keyboard shortcuts
   document.addEventListener('keydown', handleKeyboardShortcuts);
+
+  // Draggable pane width resizers
+  setupPaneResizers();
 }
 
 // ==================== UI UTILITIES ====================

@@ -19,6 +19,8 @@ export const DEFAULT_SETTINGS = {
   fontFamily: 'sans', // 'sans' | 'serif'
   fontSize: 17, // 14..22
   lineHeight: 1.8, // 1.5..2.1
+  sidebarWidth: 256, // 180..440
+  listWidth: 360, // 240..640
   // Reading & Full-text settings
   autoFullTextMode: 'smart', // 'smart' | 'always' | 'manual'
   // Translation settings
