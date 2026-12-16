@@ -361,8 +361,13 @@ function collectTranslatableBlocks(container) {
     if (el.querySelector('p, h1, h2, h3, h4, h5, h6, li, blockquote')) return false;
     const text = (el.textContent || '').trim();
     if (text.length < 2) return false;
-    // Skip pure URLs or pure numbers/symbols
-    if (/^https?:\/\/\S+$/.test(text) || /^[\d\s.,:%$€¥+-]+$/.test(text)) return false;
+    // Skip pure URLs, empty markdown links, or pure numbers/symbols
+    const withoutUrls = text
+      .replace(/\[\s*\]\([^)]+\)/g, '')
+      .replace(/https?:\/\/\S+/g, '')
+      .trim();
+    if (withoutUrls.length < 2) return false;
+    if (/^[\d\s.,:%$€¥+-]+$/.test(withoutUrls)) return false;
     return true;
   });
 }

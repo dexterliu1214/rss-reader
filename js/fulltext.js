@@ -265,7 +265,8 @@ async function fetchViaJinaReader(pageUrl, timeoutMs = 15000, externalSignal = n
     const text = await res.text();
     const mdMarker = 'Markdown Content:';
     const idx = text.indexOf(mdMarker);
-    const markdown = idx !== -1 ? text.slice(idx + mdMarker.length).trim() : text.trim();
+    let markdown = idx !== -1 ? text.slice(idx + mdMarker.length).trim() : text.trim();
+    markdown = cleanJinaMarkdown(markdown);
     const html = simpleMarkdownToHtml(markdown);
     return sanitizeArticleHtml(html, pageUrl);
   } finally {
@@ -274,22 +275,74 @@ async function fetchViaJinaReader(pageUrl, timeoutMs = 15000, externalSignal = n
   }
 }
 
+/**
+ * Clean up Jina Reader Markdown noise:
+ * - Strip site navbar boilerplate appearing before the main `# Title` heading
+ * - Remove empty/icon-only markdown links `[](https://... "Title")` (social share buttons, nav icons)
+ * - Remove common ad/cookie/legal footer boilerplate
+ */
+function cleanJinaMarkdown(md) {
+  let text = md;
+
+  // 1. If there is a top-level `# Heading` in the first 45% of the doc preceded by nav clutter, slice past it
+  const h1Match = text.match(/(?:^|\n)#\s+[^\n]+\n+/);
+  if (h1Match && h1Match.index > 80 && h1Match.index < text.length * 0.45) {
+    const before = text.slice(0, h1Match.index);
+    // Confirm the preamble looks like site nav (multiple markdown links / short lines)
+    const linkCount = (before.match(/\]\(https?:\/\//g) || []).length;
+    if (linkCount >= 4) {
+      text = text.slice(h1Match.index + h1Match[0].length);
+    }
+  }
+
+  // 2. Strip empty/icon-only markdown links like [](https://twitter.com/intent/tweet?... "X")
+  text = text.replace(/\[\s*\]\((?:https?:\/\/|mailto:|#)[^)\n]*\)/g, '');
+
+  // 3. Remove lines that are purely standalone "Share" / social widget labels or ad/cookie notices
+  const lines = text.split(/\r?\n/);
+  const cleanedLines = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    // Stop before Raptive / copyright / terms footer boilerplate near the end
+    if (
+      cleanedLines.length > 8 &&
+      /^(A Raptive Partner Site|Do not sell or share my personal information|Information from your device can be used to personalize your ad experience|This Service is protected by copyright)/i.test(
+        trimmed
+      )
+    ) {
+      break;
+    }
+    if (/^(Share|Tweet|Copy Link|Print)$/i.test(trimmed)) {
+      continue;
+    }
+    cleanedLines.push(line);
+  }
+
+  return cleanedLines.join('\n').trim();
+}
+
 function escapeHtml(s) {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 function renderInlineMarkdown(line) {
-  let out = escapeHtml(line);
-  // Linked images: [![alt](imgUrl)](linkUrl) -> keep clean image wrapped in link
+  // Strip any leftover empty markdown links [](url "optional title") before escaping
+  let cleaned = line.replace(/\[\s*\]\((?:https?:\/\/|mailto:|#)[^)\n]*\)/g, '');
+  let out = escapeHtml(cleaned);
+
+  // Linked images: [![alt](imgUrl "title")](linkUrl "title")
   out = out.replace(
-    /\[!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)\]\((https?:\/\/[^\s)]+)\)/g,
+    /\[!\[([^\]]*)\]\((https?:\/\/[^\s)]+)(?:\s+"[^"]*")?\)\]\((https?:\/\/[^\s)]+)(?:\s+"[^"]*")?\)/g,
     '<a href="$3" target="_blank" rel="noopener noreferrer"><img src="$2" alt="$1" /></a>'
   );
-  // Standalone images: ![alt](url)
-  out = out.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, '<img src="$2" alt="$1" />');
-  // Links: [text](url)
+  // Standalone images: ![alt](url "optional title")
   out = out.replace(
-    /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+    /!\[([^\]]*)\]\((https?:\/\/[^\s)]+)(?:\s+"[^"]*")?\)/g,
+    '<img src="$2" alt="$1" />'
+  );
+  // Links: [text](url "optional title")
+  out = out.replace(
+    /\[([^\]]+)\]\((https?:\/\/[^\s)]+)(?:\s+"[^"]*")?\)/g,
     '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
   );
   // Inline code
@@ -383,7 +436,10 @@ function simpleMarkdownToHtml(md) {
       continue;
     }
 
-    blocks.push(`<p>${renderInlineMarkdown(trimmed)}</p>`);
+    const rendered = renderInlineMarkdown(trimmed).trim();
+    if (rendered) {
+      blocks.push(`<p>${rendered}</p>`);
+    }
   }
 
   flushList();

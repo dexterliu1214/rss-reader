@@ -210,13 +210,18 @@ export async function setTranslationCache(key, value) {
   }
 }
 
+const FULLTEXT_CACHE_VERSION = 2;
+
 export async function getFullTextCache(articleId) {
   try {
     const db = await openDB();
     return new Promise((resolve) => {
       const tx = db.transaction(STORE_FULLTEXT, 'readonly');
       const req = tx.objectStore(STORE_FULLTEXT).get(articleId);
-      req.onsuccess = () => resolve(req.result || null);
+      req.onsuccess = () => {
+        const res = req.result;
+        resolve(res && res.version === FULLTEXT_CACHE_VERSION ? res : null);
+      };
       req.onerror = () => resolve(null);
     });
   } catch {
@@ -232,6 +237,7 @@ export async function setFullTextCache(articleId, html) {
       tx.objectStore(STORE_FULLTEXT).put({
         articleId,
         html,
+        version: FULLTEXT_CACHE_VERSION,
         fetchedAt: Date.now(),
       });
       tx.oncomplete = () => resolve();
