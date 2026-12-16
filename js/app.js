@@ -22,7 +22,6 @@ import {
   fetchFeed,
   fetchFeedsBatch,
   mergeFeedArticles,
-  fetchOlderArticles,
 } from './rss-fetcher.js';
 import { fetchFullArticle, isLikelyExcerpt } from './fulltext.js';
 import {
@@ -43,10 +42,6 @@ const state = {
   settings: null,
   articlesByFeed: new Map(), // feedId -> Article[]
   feedErrors: new Map(), // feedId -> error string
-  feedCursors: new Map(), // feedId -> older-articles pagination cursor
-  isLoadingOlder: false,
-  suppressScrollUntil: 0,
-  autoLoadPausedKeys: new Set(), // pauses auto-scroll retry after 429/error until manual click
   readIds: new Set(),
   starredIds: new Set(),
   collapsedCats: new Set(),
@@ -598,264 +593,9 @@ function renderArticleList() {
   }
 
   dom.articleList.appendChild(frag);
-  renderListLoadMoreFooter();
 
   if (state.settings.translateListTitles) {
     translateVisibleListTitles(articles);
-  }
-}
-
-function renderListLoadMoreFooter() {
-  if (
-    state.feeds.length === 0 ||
-    state.activeView === 'starred' ||
-    state.activeView === 'today' ||
-    state.searchQuery.trim()
-  ) {
-    return;
-  }
-
-  const footer = document.createElement('div');
-  footer.className = 'list-load-more';
-
-  if (state.activeView === 'feed' && state.activeFeedId) {
-    const feed = state.feeds.find((f) => f.id === state.activeFeedId);
-    if (!feed) return;
-    const cursor = state.feedCursors.get(feed.id);
-
-    if (cursor?.exhausted) {
-      footer.innerHTML = `
-        <span class="load-more-note">已達此訂閱源可抓取的最早文章（已同步文章會保留累積）</span>
-        ${
-          feed.htmlUrl
-            ? `<a class="load-more-link" href="${escapeHtml(feed.htmlUrl)}" target="_blank" rel="noopener noreferrer">前往原網站看更多存檔 ↗</a>`
-            : ''
-        }
-      `;
-    } else {
-      const btn = document.createElement('button');
-      btn.className = 'secondary-btn load-more-btn';
-      btn.disabled = state.isLoadingOlder;
-      const paused = state.autoLoadPausedKeys.has(feed.id);
-      btn.textContent = state.isLoadingOlder
-        ? '正在載入更早文章…'
-        : paused
-        ? '點此重試載入更早文章'
-        : '載入更早文章（捲到底自動載入）';
-      btn.addEventListener('click', () => {
-        state.autoLoadPausedKeys.delete(feed.id);
-        loadOlderForSingleFeed(feed, { fromScroll: false });
-      });
-      footer.appendChild(btn);
-    }
-  } else {
-    // Smart views (all / unread)
-    const remaining = state.feeds.filter((f) => !state.feedCursors.get(f.id)?.exhausted);
-    if (remaining.length === 0) {
-      footer.innerHTML = '<span class="load-more-note">所有訂閱源皆已載入至目前可抓取的最早文章</span>';
-    } else {
-      const btn = document.createElement('button');
-      btn.className = 'secondary-btn load-more-btn';
-      btn.disabled = state.isLoadingOlder;
-      const paused = state.autoLoadPausedKeys.has('__all__');
-      btn.textContent = state.isLoadingOlder
-        ? '正在載入更多歷史文章…'
-        : paused
-        ? `點此繼續載入更早文章（${remaining.length} 個訂閱源）`
-        : `載入更早文章（捲到底自動掃描 ${remaining.length} 個來源）`;
-      btn.addEventListener('click', () => {
-        state.autoLoadPausedKeys.delete('__all__');
-        loadOlderForAllFeeds({ fromScroll: false });
-      });
-      footer.appendChild(btn);
-    }
-  }
-
-  dom.articleList.appendChild(footer);
-  observeLoadMoreFooter(footer);
-}
-
-let loadMoreObserver = null;
-
-function observeLoadMoreFooter(footerEl) {
-  if (loadMoreObserver) {
-    loadMoreObserver.disconnect();
-    loadMoreObserver = null;
-  }
-  if (!footerEl || typeof IntersectionObserver === 'undefined') return;
-  loadMoreObserver = new IntersectionObserver(
-    (entries) => {
-      if (!entries[0]?.isIntersecting) return;
-      // Only auto-trigger via observer when the list is actually scrolled down
-      if (dom.articleList.scrollTop > 0) {
-        maybeTriggerInfiniteScroll();
-      }
-    },
-    {
-      root: dom.articleList,
-      rootMargin: '0px 0px 180px 0px',
-      threshold: 0,
-    }
-  );
-  loadMoreObserver.observe(footerEl);
-}
-
-function maybeTriggerInfiniteScroll({ allowAtTop = false } = {}) {
-  if (state.isLoadingOlder || state.isSyncing) return;
-  if (Date.now() < state.suppressScrollUntil) return;
-  if (
-    state.feeds.length === 0 ||
-    state.activeView === 'starred' ||
-    state.activeView === 'today' ||
-    state.searchQuery.trim()
-  ) {
-    return;
-  }
-
-  const el = dom.articleList;
-  const distanceToBottom = el.scrollHeight - (el.scrollTop + el.clientHeight);
-  if (distanceToBottom > 180) return;
-  // On passive scroll events, require at least 1px of scroll unless user explicitly wheeled down at bottom
-  if (!allowAtTop && el.scrollTop <= 0 && el.scrollHeight > el.clientHeight + 2) return;
-
-  if (state.activeView === 'feed' && state.activeFeedId) {
-    const feed = state.feeds.find((f) => f.id === state.activeFeedId);
-    if (!feed) return;
-    if (state.feedCursors.get(feed.id)?.exhausted) return;
-    if (state.autoLoadPausedKeys.has(feed.id)) return;
-    loadOlderForSingleFeed(feed, { fromScroll: true });
-  } else {
-    if (state.autoLoadPausedKeys.has('__all__')) return;
-    const remaining = state.feeds.filter((f) => !state.feedCursors.get(f.id)?.exhausted);
-    if (remaining.length === 0) return;
-    loadOlderForAllFeeds({ fromScroll: true });
-  }
-}
-
-function handleArticleListScroll() {
-  maybeTriggerInfiniteScroll({ allowAtTop: false });
-}
-
-function handleArticleListWheel(e) {
-  // If user actively scrolls downward while already near/at the bottom (including short 5-10 item lists with no scrollbar!)
-  if (e.deltaY > 12) {
-    maybeTriggerInfiniteScroll({ allowAtTop: true });
-  }
-}
-
-async function loadOlderForSingleFeed(feed, { fromScroll = false } = {}) {
-  if (state.isLoadingOlder) return;
-  const prevScroll = dom.articleList.scrollTop;
-  state.isLoadingOlder = true;
-  state.suppressScrollUntil = Date.now() + 180;
-  renderArticleList();
-  dom.articleList.scrollTop = prevScroll;
-
-  try {
-    const prev = state.articlesByFeed.get(feed.id) || [];
-    const cursor = state.feedCursors.get(feed.id) || {};
-    const res = await fetchOlderArticles(feed, prev, cursor, {
-      customProxyUrl: state.settings.customProxyUrl,
-      timeoutMs: state.settings.proxyTimeoutMs || 8000,
-    });
-
-    state.feedCursors.set(feed.id, res.cursor);
-    if (res.rateLimited || res.error) {
-      state.autoLoadPausedKeys.add(feed.id);
-      showToast(res.error || '載入更早文章暫時受限，請稍後再點重試', res.rateLimited ? 'info' : 'error');
-    } else if (res.addedCount > 0) {
-      state.articlesByFeed.set(feed.id, res.merged);
-      await saveFeedArticles(feed.id, res.merged);
-      showToast(`已載入 ${res.addedCount} 篇「${feed.title}」的更早文章`, 'success');
-    } else if (res.cursor.exhausted && !fromScroll) {
-      showToast(`「${feed.title}」已無更早可抓取的文章`);
-    }
-  } catch (err) {
-    state.autoLoadPausedKeys.add(feed.id);
-    showToast(`載入更早文章失敗：${err.message}`, 'error');
-  } finally {
-    state.isLoadingOlder = false;
-    state.suppressScrollUntil = Date.now() + 220;
-    renderSidebar();
-    renderArticleList();
-    dom.articleList.scrollTop = prevScroll;
-  }
-}
-
-async function loadOlderForAllFeeds({ fromScroll = false } = {}) {
-  if (state.isLoadingOlder) return;
-  const targets = state.feeds.filter((f) => !state.feedCursors.get(f.id)?.exhausted);
-  if (targets.length === 0) return;
-
-  const prevScroll = dom.articleList.scrollTop;
-  state.isLoadingOlder = true;
-  state.suppressScrollUntil = Date.now() + 180;
-  renderArticleList();
-  dom.articleList.scrollTop = prevScroll;
-  dom.syncBar.classList.remove('hidden');
-  dom.syncProgressFill.style.width = '5%';
-  dom.syncStatusText.textContent = '正在載入更早的歷史文章…';
-  dom.syncStatusCount.textContent = `0 / ${targets.length}`;
-
-  let totalAdded = 0;
-  let rateLimitedCount = 0;
-  let completed = 0;
-  let idx = 0;
-
-  try {
-    async function worker() {
-      while (idx < targets.length) {
-        const feed = targets[idx++];
-        const prev = state.articlesByFeed.get(feed.id) || [];
-        const cursor = state.feedCursors.get(feed.id) || {};
-        try {
-          const res = await fetchOlderArticles(feed, prev, cursor, {
-            customProxyUrl: state.settings.customProxyUrl,
-            timeoutMs: state.settings.proxyTimeoutMs || 8000,
-          });
-          state.feedCursors.set(feed.id, res.cursor);
-          if (res.rateLimited) rateLimitedCount++;
-          if (res.addedCount > 0) {
-            totalAdded += res.addedCount;
-            state.articlesByFeed.set(feed.id, res.merged);
-            await saveFeedArticles(feed.id, res.merged);
-          }
-        } catch (err) {
-          console.warn('Older articles failed for feed:', feed.title, err);
-        }
-        completed++;
-        dom.syncProgressFill.style.width = `${Math.round((completed / targets.length) * 100)}%`;
-        dom.syncStatusText.textContent = `已掃描：${feed.title}`;
-        dom.syncStatusCount.textContent = `${completed} / ${targets.length}`;
-        renderSidebar();
-        if (idx < targets.length) {
-          await new Promise((r) => setTimeout(r, 450));
-        }
-      }
-    }
-
-    await Promise.all(Array.from({ length: Math.min(2, targets.length) }, () => worker()));
-
-    if (rateLimitedCount > 0) {
-      state.autoLoadPausedKeys.add('__all__');
-    }
-
-    if (totalAdded > 0 && rateLimitedCount > 0) {
-      showToast(`已載入 ${totalAdded} 篇更早文章（另有 ${rateLimitedCount} 個來源暫時限流，可稍後手動點擊）`, 'success');
-    } else if (totalAdded > 0) {
-      showToast(`已成功載入 ${totalAdded} 篇更早的歷史文章！`, 'success');
-    } else if (rateLimitedCount > 0) {
-      showToast('部分來源觸發暫時限流，請稍候幾秒再點擊重試');
-    } else if (!fromScroll) {
-      showToast('目前已載入各訂閱源可提供的全部歷史文章');
-    }
-  } finally {
-    state.isLoadingOlder = false;
-    state.suppressScrollUntil = Date.now() + 220;
-    renderSidebar();
-    renderArticleList();
-    dom.articleList.scrollTop = prevScroll;
-    setTimeout(() => dom.syncBar.classList.add('hidden'), 600);
   }
 }
 
@@ -1867,8 +1607,6 @@ function bindEvents() {
     if (!confirm('確定要清除所有文章、全文與翻譯快取嗎？（訂閱源與收藏記錄會保留）')) return;
     await clearAllCaches();
     state.articlesByFeed.clear();
-    state.feedCursors.clear();
-    state.autoLoadPausedKeys.clear();
     state.translatedTitles.clear();
     state.currentFullTextHtml = null;
     state.isShowingFullText = false;
@@ -1884,7 +1622,6 @@ function bindEvents() {
     state.feeds = resetFeedsToDefault();
     state.articlesByFeed.clear();
     state.feedErrors.clear();
-    state.feedCursors.clear();
     state.selectedArticleId = null;
     state.activeView = 'all';
     state.activeFeedId = null;
@@ -1907,10 +1644,6 @@ function bindEvents() {
       if (e.target === overlay) overlay.classList.add('hidden');
     });
   });
-
-  // Infinite scroll on article list (scroll + IntersectionObserver + downward wheel at bottom)
-  dom.articleList.addEventListener('scroll', handleArticleListScroll, { passive: true });
-  dom.articleList.addEventListener('wheel', handleArticleListWheel, { passive: true });
 
   // Safeguard: guarantee all non-hash hyperlinks inside the reader body open in a new tab
   dom.readerBody.addEventListener('click', (e) => {
