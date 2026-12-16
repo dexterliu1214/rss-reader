@@ -22,6 +22,7 @@ import {
   fetchFeed,
   fetchFeedsBatch,
   mergeFeedArticles,
+  detectTextLanguage,
 } from './rss-fetcher.js';
 import { fetchFullArticle, isLikelyExcerpt } from './fulltext.js';
 import {
@@ -216,6 +217,9 @@ async function init() {
     }
   }
 
+  // Re-infer accurate feed languages from synced articles (fixes Chinese sites with English brand names like iThome/Solidot/4Gamers)
+  reconcileFeedLanguages();
+
   if (state.settings.translateListTitles) {
     dom.btnTranslateTitles.classList.add('active');
   }
@@ -310,6 +314,43 @@ function findArticleById(id) {
   return null;
 }
 
+function inferFeedLangFromArticles(articles) {
+  if (!articles || articles.length === 0) return '';
+  const sample = articles.slice(0, 12);
+  let zhCount = 0;
+  let jaCount = 0;
+  let enCount = 0;
+  for (const a of sample) {
+    // Re-evaluate language using improved tech-friendly CJK threshold
+    const lang = detectTextLanguage(`${a.title || ''} ${a.excerpt || ''}`);
+    a.lang = lang;
+    if (lang === 'zh') zhCount++;
+    else if (lang === 'ja') jaCount++;
+    else enCount++;
+  }
+  if (zhCount >= Math.max(2, sample.length * 0.35)) return 'zh';
+  if (jaCount >= Math.max(2, sample.length * 0.35)) return 'ja';
+  if (enCount > 0) return 'en';
+  return '';
+}
+
+function reconcileFeedLanguages() {
+  let changed = false;
+  for (const feed of state.feeds) {
+    const items = state.articlesByFeed.get(feed.id) || [];
+    const inferred = inferFeedLangFromArticles(items);
+    if (inferred && inferred !== feed.lang) {
+      feed.lang = inferred;
+      changed = true;
+    } else if (!inferred && feed.lang === 'en') {
+      // Clear unverified English guess if feed has no articles yet
+      feed.lang = '';
+      changed = true;
+    }
+  }
+  if (changed) saveFeeds(state.feeds);
+}
+
 // ==================== SYNCING FEEDS ====================
 
 async function syncAllFeeds() {
@@ -348,6 +389,11 @@ async function syncAllFeeds() {
           const prev = state.articlesByFeed.get(feed.id) || [];
           const { merged } = mergeFeedArticles(prev, result.items);
           state.articlesByFeed.set(feed.id, merged);
+          const inferredLang = inferFeedLangFromArticles(merged);
+          if (inferredLang && inferredLang !== feed.lang) {
+            feed.lang = inferredLang;
+            saveFeeds(state.feeds);
+          }
           await saveFeedArticles(feed.id, merged, { proxyUsed: result.proxyUsed });
         } else {
           failCount++;
@@ -397,6 +443,11 @@ async function syncSingleFeed(feed) {
     const prev = state.articlesByFeed.get(feed.id) || [];
     const { merged, addedCount } = mergeFeedArticles(prev, res.items);
     state.articlesByFeed.set(feed.id, merged);
+    const inferredLang = inferFeedLangFromArticles(merged);
+    if (inferredLang && inferredLang !== feed.lang) {
+      feed.lang = inferredLang;
+      saveFeeds(state.feeds);
+    }
     await saveFeedArticles(feed.id, merged, { proxyUsed: res.proxyUsed });
     renderSidebar();
     renderArticleList();
@@ -507,11 +558,16 @@ function renderSidebar() {
       const displayFeedTitle = maybeS2T(feed.title);
       itemEl.title = err ? `${displayFeedTitle}\n⚠️ 同步失敗：${err}` : displayFeedTitle;
 
+      const langBadge =
+        feed.lang && feed.lang !== 'zh'
+          ? `<span class="feed-lang-tag">${escapeHtml(feed.lang.toUpperCase())}</span>`
+          : '';
+
       itemEl.innerHTML = `
         <div class="feed-item-left">
           <img class="feed-favicon" src="${faviconUrl}" alt="" loading="lazy" onerror="this.style.visibility='hidden'" />
           <span class="feed-name">${escapeHtml(displayFeedTitle)}</span>
-          ${feed.lang === 'en' ? '<span class="feed-lang-tag">EN</span>' : ''}
+          ${langBadge}
         </div>
         <div class="feed-item-right">
           ${err ? `<span class="feed-status-dot error" title="${escapeHtml(err)}"></span>` : ''}
@@ -1149,7 +1205,7 @@ async function handleAddFeedSubmit(e) {
     xmlUrl,
     htmlUrl,
     category: rawCategory || '未分類',
-    lang: /[\u4e00-\u9fff]/.test(title) ? 'zh' : 'en',
+    lang: /[\u4e00-\u9fff]/.test(title) ? 'zh' : '',
   };
   if (!rawCategory) {
     newFeed.category = categorizeFeed(newFeed);

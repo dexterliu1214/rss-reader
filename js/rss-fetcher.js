@@ -744,7 +744,8 @@ export function detectTextLanguage(text) {
   const kana = (cleaned.match(/[\u3040-\u30ff]/g) || []).length;
   const cjk = (cleaned.match(/[\u4e00-\u9fff\u3400-\u4dbf]/g) || []).length;
   if (kana >= 4 && kana / cleaned.length > 0.08) return 'ja';
-  if (cjk >= 4 && cjk / cleaned.length > 0.15) return 'zh';
+  // Tech articles in Chinese often include lots of English code/identifiers; 10+ CJK chars or >=8% ratio is clearly Chinese
+  if (cjk >= 4 && (cjk >= 10 || cjk / cleaned.length >= 0.08)) return 'zh';
   return 'en';
 }
 

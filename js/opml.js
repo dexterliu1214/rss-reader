@@ -75,9 +75,10 @@ export function parseOPML(xmlString) {
 }
 
 function detectTitleLang(text) {
-  if (!text) return 'en';
+  if (!text) return '';
   const cjk = (text.match(/[\u4e00-\u9fff\u3400-\u4dbf]/g) || []).length;
-  return cjk >= 2 ? 'zh' : 'en';
+  // Don't assume ASCII brand names (e.g. iThome, 4Gamers, Solidot, OneV's Den) are English — wait for synced articles!
+  return cjk >= 2 ? 'zh' : '';
 }
 
 function escapeXml(str = '') {
