@@ -1,6 +1,6 @@
 # Folio RSS — 純前端雙語 RSS 閱讀器
 
-零建置步驟（純原生 HTML / CSS / ES Modules），直接推送即可部署於 **GitHub Pages** 的現代三欄式 RSS 閱讀器。已預設匯入您的 **22 個 Inoreader 訂閱源**。
+零建置步驟（純原生 HTML / CSS / ES Modules），直接推送即可部署於 **GitHub Pages** 的現代三欄式 RSS 閱讀器。預設為空白清單，開啟後直接匯入您的 OPML 檔案或新增 RSS 網址即可開始閱讀。
 
 ## 主要功能
 

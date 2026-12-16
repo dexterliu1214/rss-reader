@@ -102,6 +102,10 @@ const dom = {
 
   readerToolbar: $('reader-toolbar'),
   readerEmpty: $('reader-empty'),
+  emptyStateDesc: $('empty-state-desc'),
+  emptyStateActions: $('empty-state-actions'),
+  btnEmptyImport: $('btn-empty-import'),
+  btnEmptyAdd: $('btn-empty-add'),
   readerScroll: $('reader-scroll'),
   readerFeedTitle: $('reader-feed-title'),
   readerFulltextBadge: $('reader-fulltext-badge'),
@@ -191,8 +195,8 @@ async function init() {
   renderSidebar();
   renderArticleList();
 
-  // Automatically sync if no cached articles exist yet
-  if (getAllArticles().length === 0) {
+  // Automatically sync if feeds exist and no cached articles exist yet
+  if (state.feeds.length > 0 && getAllArticles().length === 0) {
     syncAllFeeds();
   }
 }
@@ -258,6 +262,10 @@ function findArticleById(id) {
 
 async function syncAllFeeds() {
   if (state.isSyncing) return;
+  if (state.feeds.length === 0) {
+    showToast('目前沒有訂閱源，請先匯入 OPML 或新增訂閱源');
+    return;
+  }
   state.isSyncing = true;
   dom.btnRefreshAll.querySelector('.icon-sync')?.classList.add('spinning');
   dom.syncBar.classList.remove('hidden');
@@ -365,6 +373,23 @@ function renderSidebar() {
   }
 
   dom.feedsTree.innerHTML = '';
+
+  // Update welcome empty state prompt depending on whether user has feeds
+  const hasFeeds = state.feeds.length > 0;
+  if (dom.emptyStateActions) {
+    dom.emptyStateActions.classList.toggle('hidden', hasFeeds);
+  }
+  if (dom.emptyStateDesc) {
+    dom.emptyStateDesc.innerHTML = hasFeeds
+      ? '點選左側文章開始閱讀，支援自動<strong>載入完整內容</strong>與<strong>沉浸式雙語翻譯</strong>。'
+      : '匯入您的 OPML 訂閱檔或手動新增 RSS 網址即可開始閱讀，支援自動<strong>載入完整內容</strong>與<strong>沉浸式雙語翻譯</strong>。';
+  }
+
+  if (!hasFeeds) {
+    dom.feedsTree.innerHTML =
+      '<div class="sidebar-empty-hint">尚未新增訂閱源<br/>可點擊下方「匯入 OPML」或上方「+ 新增」</div>';
+    return;
+  }
 
   for (const [cat, feeds] of groups.entries()) {
     const groupEl = document.createElement('div');
@@ -474,7 +499,9 @@ function renderArticleList() {
   if (articles.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'list-empty';
-    empty.innerHTML = state.isSyncing
+    empty.innerHTML = state.feeds.length === 0
+      ? '尚未匯入任何訂閱源。<br/>請點擊左下角「匯入 OPML」或「+ 新增」開始閱讀。'
+      : state.isSyncing
       ? '正在從訂閱源載入最新文章，請稍候…'
       : '目前沒有符合條件的文章。<br/>可點擊左上角 ↻ 同步更新，或切換篩選條件。';
     dom.articleList.appendChild(empty);
@@ -1331,6 +1358,9 @@ function bindEvents() {
     setTimeout(() => dom.inputFeedUrl.focus(), 50);
   });
 
+  dom.btnEmptyImport?.addEventListener('click', () => dom.inputImportOpml.click());
+  dom.btnEmptyAdd?.addEventListener('click', () => dom.btnOpenAddFeed.click());
+
   // OPML import/export
   dom.inputImportOpml.addEventListener('change', handleImportOpml);
   dom.btnExportOpml.addEventListener('click', handleExportOpml);
@@ -1489,16 +1519,22 @@ function bindEvents() {
     syncAllFeeds();
   });
 
-  dom.btnResetFeeds.addEventListener('click', () => {
-    if (!confirm('確定要重設為原本的 22 個 Inoreader 預設訂閱源嗎？')) return;
+  dom.btnResetFeeds.addEventListener('click', async () => {
+    if (!confirm('確定要清空所有訂閱源與快取文章嗎？（建議先匯出 OPML 備份）')) return;
     state.feeds = resetFeedsToDefault();
+    state.articlesByFeed.clear();
+    state.feedErrors.clear();
+    state.selectedArticleId = null;
     state.activeView = 'all';
     state.activeFeedId = null;
+    await clearAllCaches();
+    dom.readerToolbar.classList.add('hidden');
+    dom.readerScroll.classList.add('hidden');
+    dom.readerEmpty.classList.remove('hidden');
     renderSidebar();
     renderArticleList();
     closeModal('modal-settings');
-    showToast('已重設為預設 22 個訂閱源，開始同步…');
-    syncAllFeeds();
+    showToast('已清空所有訂閱源');
   });
 
   // Modal close buttons & backdrop click

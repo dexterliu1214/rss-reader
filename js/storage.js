@@ -47,7 +47,7 @@ export function loadFeeds() {
     const raw = localStorage.getItem(LS_KEYS.FEEDS);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed)) return parsed;
     }
   } catch (e) {
     console.warn('Failed to load feeds from localStorage:', e);

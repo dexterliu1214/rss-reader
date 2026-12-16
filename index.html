@@ -249,7 +249,11 @@
             </svg>
           </div>
           <h2>Folio RSS 閱讀器</h2>
-          <p>已為您載入 <strong>22 個 Inoreader 訂閱源</strong>。點選左側文章開始閱讀，支援一鍵<strong>載入完整內容</strong>與<strong>沉浸式雙語翻譯</strong>。</p>
+          <p id="empty-state-desc">匯入您的 OPML 訂閱檔或手動新增 RSS 網址即可開始閱讀，支援自動<strong>載入完整內容</strong>與<strong>沉浸式雙語翻譯</strong>。</p>
+          <div id="empty-state-actions" class="empty-actions">
+            <button id="btn-empty-import" class="primary-btn">匯入 OPML 訂閱檔</button>
+            <button id="btn-empty-add" class="secondary-btn">+ 新增訂閱源</button>
+          </div>
           <div class="empty-tips">
             <span><kbd>j</kbd> / <kbd>k</kbd> 切換文章</span>
             <span><kbd>f</kbd> 載入全文</span>
@@ -427,7 +431,7 @@
           <h3>資料與快取管理</h3>
           <div class="button-row">
             <button type="button" id="btn-clear-cache" class="secondary-btn">清除文章 / 全文 / 翻譯快取</button>
-            <button type="button" id="btn-reset-feeds" class="danger-btn">重設回預設 22 個訂閱源</button>
+            <button type="button" id="btn-reset-feeds" class="danger-btn">清空所有訂閱源</button>
           </div>
         </section>
       </div>
