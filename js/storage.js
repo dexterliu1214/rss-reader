@@ -19,6 +19,8 @@ export const DEFAULT_SETTINGS = {
   fontFamily: 'sans', // 'sans' | 'serif'
   fontSize: 17, // 14..22
   lineHeight: 1.8, // 1.5..2.1
+  // Reading & Full-text settings
+  autoFullTextMode: 'smart', // 'smart' | 'always' | 'manual'
   // Translation settings
   translationEngine: 'google', // 'google' | 'chrome-ai' | 'mymemory' | 'ai-api'
   targetLang: 'zh-TW', // 'zh-TW' | 'zh-CN' | 'en' | 'ja'

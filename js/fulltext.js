@@ -43,10 +43,16 @@ export function isLikelyExcerpt(article) {
   const div = document.createElement('div');
   div.innerHTML = article.contentHtml || '';
   const text = (div.textContent || '').replace(/\s+/g, ' ').trim();
-  if (text.length < 480) return true;
-  if (/(read more|continue reading|閱讀更多|繼續閱讀|查看全文|點擊閱讀|\[…\]|\.\.\.)$/i.test(text)) {
+  if (text.length < 900) return true;
+  if (
+    /(read more|continue reading|閱讀更多|繼續閱讀|查看全文|點擊閱讀|\[…\]|\.\.\.|…|appeared first on .+\.?)$/i.test(
+      text
+    )
+  ) {
     return true;
   }
+  const blockCount = div.querySelectorAll('p, h2, h3, li, blockquote, pre').length;
+  if (blockCount < 3) return true;
   return false;
 }
 

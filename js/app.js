@@ -133,6 +133,7 @@ const dom = {
 
   // Settings modal
   modalSettings: $('modal-settings'),
+  setAutoFulltext: $('set-auto-fulltext'),
   browserAiNotice: $('browser-ai-notice'),
   setTranslationEngine: $('set-translation-engine'),
   setTargetLang: $('set-target-lang'),
@@ -620,7 +621,23 @@ async function selectArticle(articleId) {
       ? state.settings.defaultTranslateMode || 'bilingual'
       : 'original';
 
-  setTranslationMode(initialMode);
+  // Auto-load full text by default (smart: excerpt-only feeds; always: all articles)
+  const fullTextPref = state.settings.autoFullTextMode || 'smart';
+  const shouldAutoLoad =
+    !state.isShowingFullText &&
+    Boolean(article.link) &&
+    (fullTextPref === 'always' || (fullTextPref === 'smart' && isLikelyExcerpt(article)));
+
+  if (shouldAutoLoad) {
+    // Sync segmented button state while full text loads, then translate full content once ready
+    state.currentTranslateMode = initialMode;
+    dom.translateModeGroup.querySelectorAll('.seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.mode === initialMode);
+    });
+    loadFullTextForArticle(article, { silent: true, afterMode: initialMode });
+  } else {
+    setTranslationMode(initialMode);
+  }
 }
 
 function renderCurrentArticleBody(article) {
@@ -718,7 +735,12 @@ async function toggleOrLoadFullText() {
     return;
   }
 
-  // Fetch full content via proxy + Readability / Jina fallback
+  await loadFullTextForArticle(article, { silent: false, afterMode: state.currentTranslateMode });
+}
+
+async function loadFullTextForArticle(article, { silent = false, afterMode = null } = {}) {
+  if (!article || !article.link) return;
+
   if (state.fullTextAbort) state.fullTextAbort.abort();
   state.fullTextAbort = new AbortController();
   const signal = state.fullTextAbort.signal;
@@ -738,30 +760,39 @@ async function toggleOrLoadFullText() {
 
     state.currentFullTextHtml = result.html;
     state.isShowingFullText = true;
-    const prevMode = state.currentTranslateMode;
+    const targetMode = state.currentTranslateMode;
     renderCurrentArticleBody(article);
 
-    const sourceLabel =
-      result.source === 'cache'
-        ? '已從快取載入完整內容'
-        : result.source === 'wordpress-api'
-        ? '已直接載入原站完整內容'
-        : result.source === 'jina-reader'
-        ? '已透過 Jina Reader 擷取完整內容'
-        : '已成功載入完整內容';
-    showToast(sourceLabel, 'success');
+    if (!silent) {
+      const sourceLabel =
+        result.source === 'cache'
+          ? '已從快取載入完整內容'
+          : result.source === 'wordpress-api'
+          ? '已直接載入原站完整內容'
+          : result.source === 'jina-reader'
+          ? '已透過 Jina Reader 擷取完整內容'
+          : '已成功載入完整內容';
+      showToast(sourceLabel, 'success');
+    }
 
-    // Automatically re-apply translation if user was in bilingual/translated mode!
-    if (prevMode !== 'original') {
-      setTranslationMode(prevMode);
+    // Automatically apply/re-apply translation on the newly loaded full content
+    if (targetMode && targetMode !== 'original') {
+      setTranslationMode(targetMode);
     }
   } catch (err) {
     if (err.name === 'AbortError') return;
-    showToast(err.message || '無法載入完整內容，請直接開啟原文', 'error');
+    if (!silent) {
+      showToast(err.message || '無法載入完整內容，請直接開啟原文', 'error');
+    } else if (state.currentTranslateMode !== 'original' && state.selectedArticleId === article.id) {
+      // Auto full-text failed silently; still apply requested auto-translation to the RSS body
+      setTranslationMode(state.currentTranslateMode);
+    }
   } finally {
-    updateFullTextButtonUI(false);
-    dom.btnBannerFulltext.disabled = false;
-    dom.btnBannerFulltext.textContent = '載入完整內容';
+    if (state.selectedArticleId === article.id) {
+      updateFullTextButtonUI(false);
+      dom.btnBannerFulltext.disabled = false;
+      dom.btnBannerFulltext.textContent = '載入完整內容';
+    }
   }
 }
 
@@ -1021,6 +1052,7 @@ function openSettingsModal() {
       `若使用 Chrome 138+ / Edge 148+ 可啟用裝置端離線翻譯；在 Apple 裝置 Safari 上因 WebKit 未開放 Apple Intelligence JS API，建議使用預設引擎或 Safari 系統翻譯 / 書寫工具。`;
   }
 
+  dom.setAutoFulltext.value = s.autoFullTextMode || 'smart';
   dom.setTranslationEngine.value = s.translationEngine || 'google';
   dom.setTargetLang.value = s.targetLang || 'zh-TW';
   dom.setDefaultMode.value = s.defaultTranslateMode || 'bilingual';
@@ -1040,6 +1072,7 @@ function handleSaveSettings() {
 
   state.settings = {
     ...state.settings,
+    autoFullTextMode: dom.setAutoFulltext.value,
     translationEngine: dom.setTranslationEngine.value,
     targetLang: dom.setTargetLang.value,
     defaultTranslateMode: dom.setDefaultMode.value,

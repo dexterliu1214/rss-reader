@@ -312,6 +312,21 @@
         <button class="icon-btn modal-close" data-close="modal-settings" aria-label="關閉">✕</button>
       </div>
       <div class="modal-body">
+        <!-- Reading & Full-Text Section -->
+        <section class="settings-section">
+          <h3>閱讀與全文擷取設定</h3>
+          <div class="form-grid">
+            <label class="form-field full">
+              <span>點開文章時自動載入完整內容</span>
+              <select id="set-auto-fulltext">
+                <option value="smart">智慧自動載入（推薦：自動偵測摘要型文章並擷取全文）</option>
+                <option value="always">總是自動載入（所有文章一律從原站擷取完整內容）</option>
+                <option value="manual">僅手動載入（按「載入全文」或快捷鍵 f 才擷取）</option>
+              </select>
+            </label>
+          </div>
+        </section>
+
         <!-- Translation Section -->
         <section class="settings-section">
           <h3>翻譯設定</h3>
