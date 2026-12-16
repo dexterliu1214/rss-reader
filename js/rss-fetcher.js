@@ -588,12 +588,19 @@ export function mergeFeedArticles(existingItems = [], newItems = [], maxItems = 
 
   const normalizeKey = (item) => {
     if (item.link) {
-      return item.link
-        .trim()
-        .replace(/^http:\/\//i, 'https://')
-        .replace(/\/+$/, '')
-        .replace(/[?#].*$/, '')
-        .toLowerCase();
+      try {
+        const u = new URL(item.link.trim());
+        u.protocol = 'https:';
+        u.hash = '';
+        for (const k of Array.from(u.searchParams.keys())) {
+          if (/^(utm_|fbclid|gclid|ref|source|snr)$/i.test(k)) {
+            u.searchParams.delete(k);
+          }
+        }
+        return u.href.replace(/\/+$/, '').toLowerCase();
+      } catch {
+        return item.link.trim().replace(/^http:\/\//i, 'https://').replace(/\/+$/, '').toLowerCase();
+      }
     }
     return item.id;
   };
@@ -634,23 +641,29 @@ export function mergeFeedArticles(existingItems = [], newItems = [], maxItems = 
 }
 
 /**
- * Fetch older/historical articles for a single feed using:
- * 1. GitHub Releases API (paginated, direct CORS)
- * 2. WordPress REST API (paginated, direct CORS, full native HTML)
- * 3. Full raw RSS/Atom XML (direct CORS or raw proxy, breaks rss2json's 10-item limit) + ?paged=N
+ * Fetch older/historical articles for a single feed using fast, CORS-verified strategies:
+ * 1. GitHub Releases API (paginated, direct CORS, 25/page)
+ * 2. WordPress REST API (paginated, direct CORS, 20/page, full native HTML)
+ * 3. Direct CORS Raw RSS/Atom XML or Custom Proxy (up to 100 items)
+ * 4. Jina Reader RSS Parser (breaks rss2json's 10-item cap: 20-128 items in <1s) + ?paged=2,3...
  */
 export async function fetchOlderArticles(feed, existingItems = [], cursor = {}, options = {}) {
-  const { customProxyUrl = '', timeoutMs = 9000 } = options;
+  const { customProxyUrl = '', timeoutMs = 8000 } = options;
   const nextCursor = {
     wpPage: cursor.wpPage || 1,
     wpUnsupported: Boolean(cursor.wpUnsupported),
     ghPage: cursor.ghPage || 1,
     rawXmlDone: Boolean(cursor.rawXmlDone),
+    jinaRssDone: Boolean(cursor.jinaRssDone),
     rssPaged: cursor.rssPaged || 1,
     exhausted: Boolean(cursor.exhausted),
   };
 
-  // 1. GitHub Releases Atom -> GitHub REST API (direct CORS, 30/page)
+  if (nextCursor.exhausted) {
+    return { ok: true, addedCount: 0, merged: existingItems, cursor: nextCursor, source: 'exhausted' };
+  }
+
+  // 1. GitHub Releases Atom -> GitHub REST API (direct CORS, 25/page)
   const ghMatch = (feed.xmlUrl || '').match(/github\.com\/([^/]+)\/([^/]+)\/releases\.atom/i);
   if (ghMatch) {
     const [, owner, repo] = ghMatch;
@@ -670,6 +683,7 @@ export async function fetchOlderArticles(feed, existingItems = [], cursor = {}, 
         if (addedCount > 0 || nextCursor.exhausted) {
           return { ok: true, addedCount, merged, cursor: nextCursor, source: 'github-api' };
         }
+        existingItems = merged;
       } catch (err) {
         return { ok: false, addedCount: 0, merged: existingItems, cursor: nextCursor, error: err.message };
       }
@@ -682,12 +696,11 @@ export async function fetchOlderArticles(feed, existingItems = [], cursor = {}, 
   if (!nextCursor.wpUnsupported) {
     const origin = getFeedOrigin(feed);
     if (origin) {
-      // Advance page until we find older articles not yet in existingItems (at most 2 jumps per click)
       for (let tries = 0; tries < 2; tries++) {
         const page = nextCursor.wpPage;
         const wpUrl = `${origin}/wp-json/wp/v2/posts?per_page=20&page=${page}&_fields=id,date_gmt,link,title,excerpt,content`;
         try {
-          const txt = await fetchWithTimeout(wpUrl, 6000, 'application/json');
+          const txt = await fetchWithTimeout(wpUrl, 4500, 'application/json');
           const posts = JSON.parse(txt);
           if (!Array.isArray(posts) || posts.length === 0) {
             nextCursor.exhausted = true;
@@ -700,15 +713,12 @@ export async function fetchOlderArticles(feed, existingItems = [], cursor = {}, 
           if (addedCount > 0 || nextCursor.exhausted) {
             return { ok: true, addedCount, merged, cursor: nextCursor, source: 'wp-api' };
           }
-          // Page 1 overlapped completely with existing items; automatically continue to page 2
           existingItems = merged;
         } catch (err) {
-          // 400 on page > totalPages means we reached the end of WP archive
           if (page > 1 && /HTTP 400/.test(err.message)) {
             nextCursor.exhausted = true;
             return { ok: true, addedCount: 0, merged: existingItems, cursor: nextCursor, source: 'wp-api' };
           }
-          // Otherwise site doesn't expose CORS WordPress REST API; fall through to raw XML
           nextCursor.wpUnsupported = true;
           break;
         }
@@ -718,10 +728,10 @@ export async function fetchOlderArticles(feed, existingItems = [], cursor = {}, 
     }
   }
 
-  // 3. Full Raw RSS/Atom XML (breaks rss2json's 10-item cap!) & ?paged=N fallback
+  // 3. Direct CORS Raw XML or Custom Proxy (fast: 3.5s direct, no hanging on dead public proxies!)
   if (!nextCursor.rawXmlDone) {
     nextCursor.rawXmlDone = true;
-    const rawItems = await tryFetchRawFeedXml(feed.xmlUrl, feed, { customProxyUrl, timeoutMs });
+    const rawItems = await tryFetchDirectOrCustomXml(feed.xmlUrl, feed, { customProxyUrl, timeoutMs });
     if (rawItems && rawItems.length > 0) {
       const { merged, addedCount } = mergeFeedArticles(existingItems, rawItems);
       if (addedCount > 0) {
@@ -731,15 +741,35 @@ export async function fetchOlderArticles(feed, existingItems = [], cursor = {}, 
     }
   }
 
-  // 4. Try paginated RSS (?paged=2, 3...) for blogs/WordPress feeds behind proxies
-  if (nextCursor.rssPaged < 5) {
-    nextCursor.rssPaged++;
+  // 4. Jina Reader RSS Full Feed Fetch (breaks rss2json's 10-item limit: 20-128 items in <1s!)
+  if (!nextCursor.jinaRssDone) {
+    nextCursor.jinaRssDone = true;
+    const jinaItems = await tryFetchFeedViaJina(feed.xmlUrl, feed, timeoutMs);
+    if (jinaItems && jinaItems.length > 0) {
+      const { merged, addedCount } = mergeFeedArticles(existingItems, jinaItems);
+      if (addedCount > 0) {
+        return { ok: true, addedCount, merged, cursor: nextCursor, source: 'jina-rss' };
+      }
+      existingItems = merged;
+    }
+  }
+
+  // 5. Paginated RSS (?paged=2, 3, 4...) via Custom Proxy or Jina Reader (works on WordPress feeds!)
+  if (nextCursor.rssPaged < 8) {
+    const nextPage = nextCursor.rssPaged + 1;
     const sep = feed.xmlUrl.includes('?') ? '&' : '?';
-    const pagedUrl = `${feed.xmlUrl}${sep}paged=${nextCursor.rssPaged}`;
-    const pagedItems = await tryFetchRawFeedXml(pagedUrl, feed, { customProxyUrl, timeoutMs });
+    const pagedUrl = `${feed.xmlUrl}${sep}paged=${nextPage}`;
+    let pagedItems = null;
+    if (customProxyUrl && customProxyUrl.trim()) {
+      pagedItems = await tryFetchDirectOrCustomXml(pagedUrl, feed, { customProxyUrl, timeoutMs });
+    }
+    if (!pagedItems || pagedItems.length === 0) {
+      pagedItems = await tryFetchFeedViaJina(pagedUrl, feed, timeoutMs);
+    }
     if (pagedItems && pagedItems.length > 0) {
       const { merged, addedCount } = mergeFeedArticles(existingItems, pagedItems);
       if (addedCount > 0) {
+        nextCursor.rssPaged = nextPage;
         return { ok: true, addedCount, merged, cursor: nextCursor, source: 'rss-paged' };
       }
     }
@@ -755,36 +785,126 @@ export async function fetchOlderArticles(feed, existingItems = [], cursor = {}, 
   };
 }
 
-async function tryFetchRawFeedXml(xmlUrl, feed, { customProxyUrl = '', timeoutMs = 9000 } = {}) {
-  // First try direct fetch (succeeds fast for CORS-enabled feeds like Fret Science)
+async function tryFetchDirectOrCustomXml(xmlUrl, feed, { customProxyUrl = '', timeoutMs = 8000 } = {}) {
+  // Custom user proxy first if configured
+  if (customProxyUrl && customProxyUrl.trim()) {
+    try {
+      const trimmedProxy = customProxyUrl.trim();
+      const targetUrl = trimmedProxy.includes('{url}')
+        ? trimmedProxy.replace('{url}', encodeURIComponent(xmlUrl))
+        : `${trimmedProxy}${encodeURIComponent(xmlUrl)}`;
+      const text = await fetchWithTimeout(targetUrl, timeoutMs);
+      if (text && (text.includes('<rss') || text.includes('<feed') || text.includes('<rdf'))) {
+        return parseFeedXml(text, feed);
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  // Direct fetch (succeeds quickly for CORS-enabled feeds like Fret Science)
   try {
-    const directXml = await fetchWithTimeout(xmlUrl, 4500);
+    const directXml = await fetchWithTimeout(xmlUrl, 3500);
     if (directXml && (directXml.includes('<rss') || directXml.includes('<feed') || directXml.includes('<rdf'))) {
       return parseFeedXml(directXml, feed);
     }
   } catch {
-    // Expected CORS error on most domains; continue to raw proxies
+    // Expected CORS error on non-CORS domains
   }
 
-  // Then try raw XML proxies (excluding rss2json which caps at 10)
-  const rawProxies = getOrderedProxies(customProxyUrl).filter(
-    (p) => p.type === 'raw' || p.type === 'allorigins-json'
-  );
-  for (const proxy of rawProxies) {
-    try {
-      const targetUrl = proxy.buildUrl(xmlUrl);
-      const text = await fetchWithTimeout(targetUrl, timeoutMs);
-      const xmlRaw = proxy.type === 'allorigins-json' ? JSON.parse(text)?.contents || '' : text;
-      const trimmed = (xmlRaw || '').trim();
-      if (!trimmed || (/^<!doctype html/i.test(trimmed) && !trimmed.includes('<rss') && !trimmed.includes('<feed'))) {
-        continue;
-      }
-      return parseFeedXml(trimmed, feed);
-    } catch {
-      // try next raw proxy
-    }
-  }
   return null;
+}
+
+/**
+ * Fetch an RSS/Atom feed via Jina Reader (r.jina.ai) which converts the full XML feed
+ * into uniform `### [Title](link)` blocks with excerpts and RFC-2822/ISO timestamps.
+ */
+async function tryFetchFeedViaJina(xmlUrl, feed, timeoutMs = 9000) {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(`https://r.jina.ai/${xmlUrl}`, { signal: controller.signal });
+      if (!res.ok) return null;
+      const md = await res.text();
+      return parseJinaRssMarkdown(md, feed);
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return null;
+  }
+}
+
+export function parseJinaRssMarkdown(md, feed) {
+  if (!md) return [];
+  const marker = 'Markdown Content:';
+  const idx = md.indexOf(marker);
+  const body = idx !== -1 ? md.slice(idx + marker.length).trim() : md.trim();
+  const sections = body.split(/\n(?=###\s+\[)/);
+  const baseUrl = feed.htmlUrl || feed.xmlUrl;
+  const items = [];
+  const seenLinks = new Set();
+
+  for (const rawSec of sections) {
+    const sec = rawSec.trim();
+    const headMatch = sec.match(/^###\s+\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/);
+    if (!headMatch) continue;
+
+    let title = decodeHtmlEntities(headMatch[1].trim());
+    const link = resolveUrl(headMatch[2].trim(), baseUrl);
+    if (!link || seenLinks.has(link)) continue;
+    seenLinks.add(link);
+
+    // Fallback readable title from URL slug if CDATA caused empty markdown title (e.g. selfh.st)
+    if (!title) {
+      try {
+        const segs = new URL(link).pathname.split('/').filter(Boolean);
+        title = decodeURIComponent(segs[segs.length - 1] || link).replace(/[-_]+/g, ' ');
+      } catch {
+        title = link;
+      }
+    }
+
+    const rest = sec.slice(headMatch[0].length).trim();
+    const dateRe =
+      /([A-Z][a-z]{2},\s+\d{1,2}\s+[A-Z][a-z]{2}\s+\d{4}\s+[\d:]+\s+[+\-\w]+|\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+\-]\d{2}:?\d{2})?)/;
+    const dateMatch = rest.match(dateRe);
+    const publishedAt = dateMatch ? parseDateSafe(dateMatch[1]) : Date.now() - items.length * 60000;
+
+    // Extract clean excerpt lines (strip duplicate link line and date line)
+    const cleanExcerpt = rest
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith(`[${link}]`) && !dateRe.test(l) && !/^https?:\/\/\S+$/.test(l))
+      .join(' ')
+      .replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1')
+      .replace(/!\[[^\]]*\]\([^)]+\)/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const excerpt = cleanExcerpt.slice(0, 200) + (cleanExcerpt.length > 200 ? '…' : '');
+    const contentHtml = cleanExcerpt ? `<p>${cleanExcerpt.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>` : '';
+    const lang = detectTextLanguage(`${title} ${cleanExcerpt}`);
+
+    items.push({
+      id: hashId(`${feed.id}::${link}`),
+      feedId: feed.id,
+      feedTitle: feed.title,
+      feedCategory: feed.category || '未分類',
+      title,
+      link,
+      author: feed.title,
+      publishedAt,
+      contentHtml,
+      excerpt,
+      thumbnail: '',
+      lang,
+      readingMinutes: 1,
+    });
+  }
+
+  return items.slice(0, 120);
 }
 
 function getFeedOrigin(feed) {

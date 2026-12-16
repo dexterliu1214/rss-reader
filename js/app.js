@@ -592,7 +592,12 @@ function renderArticleList() {
 }
 
 function renderListLoadMoreFooter() {
-  if (state.feeds.length === 0 || state.activeView === 'starred' || state.searchQuery.trim()) {
+  if (
+    state.feeds.length === 0 ||
+    state.activeView === 'starred' ||
+    state.activeView === 'today' ||
+    state.searchQuery.trim()
+  ) {
     return;
   }
 
@@ -643,15 +648,17 @@ function renderListLoadMoreFooter() {
 
 async function loadOlderForSingleFeed(feed) {
   if (state.isLoadingOlder) return;
+  const prevScroll = dom.articleList.scrollTop;
   state.isLoadingOlder = true;
   renderArticleList();
+  dom.articleList.scrollTop = prevScroll;
 
   try {
     const prev = state.articlesByFeed.get(feed.id) || [];
     const cursor = state.feedCursors.get(feed.id) || {};
     const res = await fetchOlderArticles(feed, prev, cursor, {
       customProxyUrl: state.settings.customProxyUrl,
-      timeoutMs: state.settings.proxyTimeoutMs || 9000,
+      timeoutMs: state.settings.proxyTimeoutMs || 8000,
     });
 
     state.feedCursors.set(feed.id, res.cursor);
@@ -660,14 +667,17 @@ async function loadOlderForSingleFeed(feed) {
       await saveFeedArticles(feed.id, res.merged);
       showToast(`已載入 ${res.addedCount} 篇「${feed.title}」的更早文章`, 'success');
     } else if (res.cursor.exhausted) {
-      showToast(`「${feed.title}」已無更早可透過 RSS/API 抓取的文章`);
+      showToast(`「${feed.title}」已無更早可抓取的文章`);
     } else if (res.error) {
       showToast(`載入失敗：${res.error}`, 'error');
     }
+  } catch (err) {
+    showToast(`載入更早文章失敗：${err.message}`, 'error');
   } finally {
     state.isLoadingOlder = false;
     renderSidebar();
     renderArticleList();
+    dom.articleList.scrollTop = prevScroll;
   }
 }
 
@@ -676,8 +686,10 @@ async function loadOlderForAllFeeds() {
   const targets = state.feeds.filter((f) => !state.feedCursors.get(f.id)?.exhausted);
   if (targets.length === 0) return;
 
+  const prevScroll = dom.articleList.scrollTop;
   state.isLoadingOlder = true;
   renderArticleList();
+  dom.articleList.scrollTop = prevScroll;
   dom.syncBar.classList.remove('hidden');
   dom.syncProgressFill.style.width = '5%';
   dom.syncStatusText.textContent = '正在載入更早的歷史文章…';
@@ -693,15 +705,19 @@ async function loadOlderForAllFeeds() {
         const feed = targets[idx++];
         const prev = state.articlesByFeed.get(feed.id) || [];
         const cursor = state.feedCursors.get(feed.id) || {};
-        const res = await fetchOlderArticles(feed, prev, cursor, {
-          customProxyUrl: state.settings.customProxyUrl,
-          timeoutMs: state.settings.proxyTimeoutMs || 9000,
-        });
-        state.feedCursors.set(feed.id, res.cursor);
-        if (res.addedCount > 0) {
-          totalAdded += res.addedCount;
-          state.articlesByFeed.set(feed.id, res.merged);
-          await saveFeedArticles(feed.id, res.merged);
+        try {
+          const res = await fetchOlderArticles(feed, prev, cursor, {
+            customProxyUrl: state.settings.customProxyUrl,
+            timeoutMs: state.settings.proxyTimeoutMs || 8000,
+          });
+          state.feedCursors.set(feed.id, res.cursor);
+          if (res.addedCount > 0) {
+            totalAdded += res.addedCount;
+            state.articlesByFeed.set(feed.id, res.merged);
+            await saveFeedArticles(feed.id, res.merged);
+          }
+        } catch (err) {
+          console.warn('Older articles failed for feed:', feed.title, err);
         }
         completed++;
         dom.syncProgressFill.style.width = `${Math.round((completed / targets.length) * 100)}%`;
@@ -722,6 +738,7 @@ async function loadOlderForAllFeeds() {
     state.isLoadingOlder = false;
     renderSidebar();
     renderArticleList();
+    dom.articleList.scrollTop = prevScroll;
     setTimeout(() => dom.syncBar.classList.add('hidden'), 600);
   }
 }
