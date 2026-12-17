@@ -45,6 +45,8 @@ import {
 
 // ==================== APPLICATION STATE ====================
 
+const AUTO_SYNC_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes between automatic tab-focus / startup syncs
+
 const state = {
   feeds: [],
   settings: null,
@@ -66,6 +68,7 @@ const state = {
   isShowingFullText: false,
   currentFullTextHtml: null,
   isSyncing: false,
+  lastSyncAt: 0,
 
   // List title translations (articleId -> translated title)
   translatedTitles: new Map(),
@@ -244,20 +247,15 @@ async function init() {
     });
   }
 
-  // Automatically sync if no cached articles exist, or if cached feeds are stale (>15 min old)
+  // Compute last full sync timestamp from cached feeds and auto-sync if empty or stale (>5 min)
   if (state.feeds.length > 0) {
+    const timestamps = state.feeds.map((f) => fetchedAtByFeed.get(f.id) || 0);
+    state.lastSyncAt = timestamps.length > 0 ? Math.min(...timestamps) : 0;
+
     if (getAllArticles().length === 0) {
       syncAllFeeds();
-    } else {
-      const staleThresholdMs = 15 * 60 * 1000;
-      const now = Date.now();
-      const hasStaleFeed = state.feeds.some((f) => {
-        const ts = fetchedAtByFeed.get(f.id) || 0;
-        return !ts || now - ts > staleThresholdMs;
-      });
-      if (hasStaleFeed) {
-        syncAllFeeds({ silent: true });
-      }
+    } else if (!state.lastSyncAt || Date.now() - state.lastSyncAt >= AUTO_SYNC_COOLDOWN_MS) {
+      syncAllFeeds({ silent: true });
     }
   }
 }
@@ -389,6 +387,14 @@ function prioritizeFeedsForSync(feeds) {
   return [...feeds].sort((a, b) => scoreFeed(b) - scoreFeed(a));
 }
 
+function maybeAutoSyncOnActivate() {
+  if (document.visibilityState !== 'visible') return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  if (state.isSyncing || state.feeds.length === 0) return;
+  if (Date.now() - state.lastSyncAt < AUTO_SYNC_COOLDOWN_MS) return;
+  syncAllFeeds({ silent: true });
+}
+
 async function syncAllFeeds(options = {}) {
   const silent = Boolean(options && typeof options === 'object' && options.silent);
   if (state.isSyncing) return;
@@ -397,6 +403,7 @@ async function syncAllFeeds(options = {}) {
     return;
   }
   state.isSyncing = true;
+  state.lastSyncAt = Date.now();
   dom.btnRefreshAll.querySelector('.icon-sync')?.classList.add('spinning');
   dom.syncBar.classList.remove('hidden');
   dom.syncProgressFill.style.width = '4%';
@@ -478,6 +485,7 @@ async function syncAllFeeds(options = {}) {
     }
   } finally {
     state.isSyncing = false;
+    state.lastSyncAt = Date.now();
     dom.btnRefreshAll.querySelector('.icon-sync')?.classList.remove('spinning');
     setTimeout(() => {
       dom.syncBar.classList.add('hidden');
@@ -1884,6 +1892,11 @@ function bindEvents() {
 
   // Global keyboard shortcuts
   document.addEventListener('keydown', handleKeyboardShortcuts);
+
+  // Auto-sync RSS when switching back to this tab / window (with 5-min cooldown)
+  document.addEventListener('visibilitychange', maybeAutoSyncOnActivate);
+  window.addEventListener('focus', maybeAutoSyncOnActivate);
+  window.addEventListener('online', maybeAutoSyncOnActivate);
 
   // Draggable pane width resizers
   setupPaneResizers();
