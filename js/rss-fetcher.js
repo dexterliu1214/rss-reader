@@ -4,36 +4,79 @@
 
 const BUILTIN_PROXIES = [
   {
+    name: 'jina-xml',
+    type: 'raw',
+    timeoutMs: 9000,
+    buildUrl: (url) => `https://r.jina.ai/${url}`,
+    headers: {
+      Accept: 'text/plain, application/xml, text/xml, */*',
+      'X-Return-Format': 'html',
+      'X-No-Cache': 'true',
+    },
+  },
+  {
     name: 'rss2json',
     type: 'rss2json',
+    timeoutMs: 8000,
     buildUrl: (url) => `https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(url)}`,
   },
   {
     name: 'allorigins',
     type: 'raw',
+    timeoutMs: 5500,
     buildUrl: (url) => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
   },
   {
     name: 'allorigins-json',
     type: 'allorigins-json',
+    timeoutMs: 5500,
     buildUrl: (url) => `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`,
   },
   {
     name: 'codetabs',
     type: 'raw',
+    timeoutMs: 5000,
     buildUrl: (url) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`,
   },
 ];
 
-// Session-level health scores to prefer fast, working proxies automatically
+// Session-level health scores: prefer real-time raw XML (jina-xml) over cached rss2json
 const proxyHealth = new Map([
-  ['rss2json', 3],
+  ['jina-xml', 5],
+  ['rss2json', 2],
   ['allorigins', 0],
   ['allorigins-json', -1],
-  ['codetabs', -1],
+  ['codetabs', -2],
 ]);
 
-function getOrderedProxies(customProxyUrl) {
+// Jina free tier allows ~20 req/min per IP; keep a sliding window & 429 cooldown so large batch syncs fall back smoothly
+const JINA_WINDOW_MS = 62_000;
+const jinaRequestTimestamps = [];
+let jinaCooldownUntil = 0;
+
+function pruneJinaWindow(now = Date.now()) {
+  while (jinaRequestTimestamps.length > 0 && now - jinaRequestTimestamps[0] > JINA_WINDOW_MS) {
+    jinaRequestTimestamps.shift();
+  }
+}
+
+function canUseJinaXml(isBatch = false) {
+  const now = Date.now();
+  if (now < jinaCooldownUntil) return false;
+  pruneJinaWindow(now);
+  // Leave a few requests/min of headroom during batch sync for full-text loading or manual single refreshes
+  const limit = isBatch ? 16 : 19;
+  return jinaRequestTimestamps.length < limit;
+}
+
+function recordJinaRequest() {
+  const now = Date.now();
+  pruneJinaWindow(now);
+  jinaRequestTimestamps.push(now);
+}
+
+function getOrderedProxies(customProxyUrl, options = {}) {
+  const { isBatch = false, forHtml = false } = options;
   const list = [];
   if (customProxyUrl && customProxyUrl.trim()) {
     const trimmed = customProxyUrl.trim();
@@ -46,13 +89,28 @@ function getOrderedProxies(customProxyUrl) {
           : `${trimmed}${encodeURIComponent(url)}`,
     });
   }
-  const sorted = [...BUILTIN_PROXIES].sort(
+  const candidates = BUILTIN_PROXIES.filter((p) => {
+    if (forHtml) {
+      return (p.type === 'raw' || p.type === 'allorigins-json') && p.name !== 'jina-xml';
+    }
+    if (p.name === 'jina-xml' && !canUseJinaXml(isBatch)) {
+      return false;
+    }
+    return true;
+  });
+  const sorted = [...candidates].sort(
     (a, b) => (proxyHealth.get(b.name) || 0) - (proxyHealth.get(a.name) || 0)
   );
   return [...list, ...sorted];
 }
 
-async function fetchWithTimeout(url, timeoutMs = 12000, acceptHeader = null, externalSignal = null) {
+async function fetchWithTimeout(
+  url,
+  timeoutMs = 12000,
+  acceptHeader = null,
+  externalSignal = null,
+  extraHeaders = null
+) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const onExternalAbort = () => controller.abort();
@@ -64,16 +122,20 @@ async function fetchWithTimeout(url, timeoutMs = 12000, acceptHeader = null, ext
     externalSignal.addEventListener('abort', onExternalAbort, { once: true });
   }
   try {
+    const headers = {
+      Accept:
+        acceptHeader ||
+        'application/rss+xml, application/atom+xml, application/xml, text/xml, application/json, */*',
+      ...(extraHeaders || {}),
+    };
     const res = await fetch(url, {
       signal: controller.signal,
-      headers: {
-        Accept:
-          acceptHeader ||
-          'application/rss+xml, application/atom+xml, application/xml, text/xml, application/json, */*',
-      },
+      headers,
     });
     if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
+      const err = new Error(`HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
     }
     return await res.text();
   } finally {
@@ -89,9 +151,7 @@ async function fetchWithTimeout(url, timeoutMs = 12000, acceptHeader = null, ext
  */
 export async function fetchHtmlViaProxy(pageUrl, options = {}) {
   const { customProxyUrl = '', timeoutMs = 8000, signal = null } = options;
-  const proxies = getOrderedProxies(customProxyUrl).filter(
-    (p) => p.type === 'raw' || p.type === 'allorigins-json'
-  );
+  const proxies = getOrderedProxies(customProxyUrl, { forHtml: true });
   const errors = [];
 
   for (const proxy of proxies) {
@@ -129,14 +189,29 @@ export async function fetchHtmlViaProxy(pageUrl, options = {}) {
  * Fetch and parse a single RSS/Atom feed using the multi-proxy waterfall.
  */
 export async function fetchFeed(feed, options = {}) {
-  const { customProxyUrl = '', timeoutMs = 9000 } = options;
-  const proxies = getOrderedProxies(customProxyUrl);
+  const { customProxyUrl = '', timeoutMs = 9000, isBatch = false } = options;
+  const proxies = getOrderedProxies(customProxyUrl, { isBatch });
   const errors = [];
 
   for (const proxy of proxies) {
     try {
+      if (proxy.name === 'jina-xml') {
+        // Re-check inside loop in case concurrent batch workers exhausted the budget
+        if (!canUseJinaXml(isBatch)) continue;
+        recordJinaRequest();
+      }
       const targetUrl = proxy.buildUrl(feed.xmlUrl);
-      const text = await fetchWithTimeout(targetUrl, timeoutMs);
+      const effectiveTimeout =
+        proxy.name === 'custom'
+          ? Math.max(timeoutMs, 12000)
+          : Math.min(timeoutMs, proxy.timeoutMs || timeoutMs);
+      const text = await fetchWithTimeout(
+        targetUrl,
+        effectiveTimeout,
+        proxy.headers?.Accept || null,
+        null,
+        proxy.headers || null
+      );
 
       let items;
       if (proxy.type === 'rss2json') {
@@ -148,11 +223,14 @@ export async function fetchFeed(feed, options = {}) {
       } else {
         const xmlRaw =
           proxy.type === 'allorigins-json' ? JSON.parse(text)?.contents || '' : text;
-        // Basic validation that response isn't an HTML error page
+        // Basic validation that response isn't an HTML or Markdown error page
         const trimmed = xmlRaw.trim();
+        const head = trimmed.slice(0, 2000);
+        const hasFeedRoot = /<(?:rss|feed|rdf:RDF)\b/i.test(head);
         if (
           !trimmed ||
-          (/^<!doctype html/i.test(trimmed) && !trimmed.includes('<rss') && !trimmed.includes('<feed'))
+          (/^(?:<!doctype\s+html|<html\b)/i.test(trimmed) && !hasFeedRoot) ||
+          (trimmed.startsWith('Title:') && trimmed.includes('Markdown Content:') && !hasFeedRoot)
         ) {
           throw new Error('Proxy returned HTML instead of XML');
         }
@@ -171,7 +249,10 @@ export async function fetchFeed(feed, options = {}) {
       };
     } catch (err) {
       errors.push(`${proxy.name}: ${err.message}`);
-      if (proxy.name !== 'custom') {
+      if (proxy.name === 'jina-xml' && err.status === 429) {
+        // Temporary 1-minute cooldown on Jina rate limit without permanently demoting it
+        jinaCooldownUntil = Date.now() + JINA_WINDOW_MS;
+      } else if (proxy.name !== 'custom') {
         proxyHealth.set(proxy.name, Math.max((proxyHealth.get(proxy.name) || 0) - 2, -10));
       }
     }

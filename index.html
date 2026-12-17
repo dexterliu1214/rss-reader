@@ -432,7 +432,7 @@
         <section class="settings-section">
           <h3>CORS 代理與抓取設定</h3>
           <p class="field-hint">
-            預設會自動輪詢公共代理（AllOrigins、CodeTabs、CorsProxy、RSS2JSON）並記錄健康度。若您自建了 Cloudflare Worker 代理，可在此填入以優先使用。
+            預設會優先透過即時 XML 代理（Jina）抓取最新原始 RSS，並自動在多個公共代理（RSS2JSON、AllOrigins、CodeTabs）間切換容錯。若您自建了 Cloudflare Worker 代理，可在此填入以優先使用。
           </p>
           <div class="form-grid">
             <label class="form-field full">
@@ -515,6 +515,6 @@
   <!-- Toast Notification Container -->
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script type="module" src="js/app.js?v=20261217a"></script>
+  <script type="module" src="js/app.js?v=20261217b"></script>
 </body>
 </html>

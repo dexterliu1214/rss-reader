@@ -23,8 +23,8 @@ import {
   fetchFeedsBatch,
   mergeFeedArticles,
   detectTextLanguage,
-} from './rss-fetcher.js';
-import { fetchFullArticle, isLikelyExcerpt } from './fulltext.js';
+} from './rss-fetcher.js?v=20261217b';
+import { fetchFullArticle, isLikelyExcerpt } from './fulltext.js?v=20261217b';
 import {
   detectBrowserCapabilities,
   isForeignLanguage,
@@ -200,9 +200,11 @@ async function init() {
   // Load cached articles from IndexedDB immediately for instant paint
   const cachedFeeds = await loadAllCachedFeeds();
   const feedById = new Map(state.feeds.map((f) => [f.id, f]));
+  const fetchedAtByFeed = new Map();
   for (const entry of cachedFeeds) {
     const feed = feedById.get(entry.feedId);
     if (feed && Array.isArray(entry.items)) {
+      if (entry.fetchedAt) fetchedAtByFeed.set(entry.feedId, entry.fetchedAt);
       const xmlBase = (feed.xmlUrl || '').replace(/^http:\/\//i, 'https://').replace(/\?.*$/, '').replace(/\/+$/, '').toLowerCase();
       const cleaned = entry.items.filter((item) => {
         const linkBase = (item.link || '').replace(/^http:\/\//i, 'https://').replace(/\?.*$/, '').replace(/\/+$/, '').toLowerCase();
@@ -242,9 +244,21 @@ async function init() {
     });
   }
 
-  // Automatically sync if feeds exist and no cached articles exist yet
-  if (state.feeds.length > 0 && getAllArticles().length === 0) {
-    syncAllFeeds();
+  // Automatically sync if no cached articles exist, or if cached feeds are stale (>15 min old)
+  if (state.feeds.length > 0) {
+    if (getAllArticles().length === 0) {
+      syncAllFeeds();
+    } else {
+      const staleThresholdMs = 15 * 60 * 1000;
+      const now = Date.now();
+      const hasStaleFeed = state.feeds.some((f) => {
+        const ts = fetchedAtByFeed.get(f.id) || 0;
+        return !ts || now - ts > staleThresholdMs;
+      });
+      if (hasStaleFeed) {
+        syncAllFeeds({ silent: true });
+      }
+    }
   }
 }
 
@@ -353,27 +367,53 @@ function reconcileFeedLanguages() {
 
 // ==================== SYNCING FEEDS ====================
 
-async function syncAllFeeds() {
+/**
+ * Order feeds so the currently viewed feed, uncached feeds, and high-frequency news feeds
+ * sync first (ensuring they get real-time raw XML slots before any proxy rate limit).
+ */
+function prioritizeFeedsForSync(feeds) {
+  const now = Date.now();
+  const threeDaysAgo = now - 3 * 24 * 60 * 60 * 1000;
+  const activeId = state.activeView === 'feed' ? state.activeFeedId : null;
+
+  const scoreFeed = (feed) => {
+    if (activeId && feed.id === activeId) return Number.MAX_SAFE_INTEGER;
+    const items = state.articlesByFeed.get(feed.id) || [];
+    if (items.length === 0) return 1e14; // Uncached feeds get immediate priority
+    const recentCount = items.filter((a) => (a.publishedAt || 0) >= threeDaysAgo).length;
+    const latestTs = items[0]?.publishedAt || 0;
+    // Daily/hourly news feeds (high recentCount + fresh latestTs) rank above weekly/monthly blogs
+    return recentCount * 1e12 + latestTs;
+  };
+
+  return [...feeds].sort((a, b) => scoreFeed(b) - scoreFeed(a));
+}
+
+async function syncAllFeeds(options = {}) {
+  const silent = Boolean(options && typeof options === 'object' && options.silent);
   if (state.isSyncing) return;
   if (state.feeds.length === 0) {
-    showToast('目前沒有訂閱源，請先匯入 OPML 或新增訂閱源');
+    if (!silent) showToast('目前沒有訂閱源，請先匯入 OPML 或新增訂閱源');
     return;
   }
   state.isSyncing = true;
   dom.btnRefreshAll.querySelector('.icon-sync')?.classList.add('spinning');
   dom.syncBar.classList.remove('hidden');
   dom.syncProgressFill.style.width = '4%';
-  dom.syncStatusText.textContent = '正在透過代理同步訂閱源…';
+  dom.syncStatusText.textContent = silent ? '正在背景更新訂閱源…' : '正在即時同步訂閱源…';
   dom.syncStatusCount.textContent = `0 / ${state.feeds.length}`;
 
   let okCount = 0;
   let failCount = 0;
+  let totalAddedCount = 0;
 
   try {
+    const orderedFeeds = prioritizeFeedsForSync(state.feeds);
     await fetchFeedsBatch(
-      state.feeds,
+      orderedFeeds,
       {
         concurrency: 3,
+        isBatch: true,
         customProxyUrl: state.settings.customProxyUrl,
         timeoutMs: state.settings.proxyTimeoutMs || 9000,
       },
@@ -387,7 +427,8 @@ async function syncAllFeeds() {
           okCount++;
           state.feedErrors.delete(feed.id);
           const prev = state.articlesByFeed.get(feed.id) || [];
-          const { merged } = mergeFeedArticles(prev, result.items);
+          const { merged, addedCount } = mergeFeedArticles(prev, result.items);
+          totalAddedCount += addedCount;
           state.articlesByFeed.set(feed.id, merged);
           const inferredLang = inferFeedLangFromArticles(merged);
           if (inferredLang && inferredLang !== feed.lang) {
@@ -417,10 +458,23 @@ async function syncAllFeeds() {
       renderSidebar();
     }
 
-    if (failCount === 0) {
-      showToast(`同步完成，已更新全部 ${okCount} 個訂閱源`, 'success');
+    if (silent) {
+      if (totalAddedCount > 0) {
+        showToast(`已自動更新：新增 ${totalAddedCount} 篇新文章`, 'success');
+      }
+    } else if (failCount === 0) {
+      showToast(
+        totalAddedCount > 0
+          ? `同步完成：新增 ${totalAddedCount} 篇新文章（已檢查 ${okCount} 個訂閱源）`
+          : `同步完成，全部 ${okCount} 個訂閱源皆已是最新`,
+        'success'
+      );
     } else {
-      showToast(`同步完成：${okCount} 個成功，${failCount} 個失敗（滑鼠移至紅點可查看原因）`);
+      showToast(
+        totalAddedCount > 0
+          ? `同步完成：新增 ${totalAddedCount} 篇（${okCount} 個成功，${failCount} 個失敗）`
+          : `同步完成：${okCount} 個成功，${failCount} 個失敗（滑鼠移至紅點可查看原因）`
+      );
     }
   } finally {
     state.isSyncing = false;
@@ -432,8 +486,9 @@ async function syncAllFeeds() {
 }
 
 async function syncSingleFeed(feed) {
-  showToast(`正在更新「${feed.title}」…`);
+  showToast(`正在即時更新「${feed.title}」…`);
   const res = await fetchFeed(feed, {
+    isBatch: false,
     customProxyUrl: state.settings.customProxyUrl,
     timeoutMs: state.settings.proxyTimeoutMs || 12000,
   });
@@ -1614,7 +1669,7 @@ function bindEvents() {
   });
 
   // Refresh & Modals
-  dom.btnRefreshAll.addEventListener('click', syncAllFeeds);
+  dom.btnRefreshAll.addEventListener('click', () => syncAllFeeds());
   dom.btnOpenSettings.addEventListener('click', openSettingsModal);
   dom.btnAutoCategorize.addEventListener('click', handleAutoCategorize);
   dom.btnShortcuts.addEventListener('click', () => openModal('modal-shortcuts'));

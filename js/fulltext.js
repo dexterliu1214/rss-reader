@@ -7,7 +7,7 @@
  * 4. IndexedDB cache for instant repeat opens
  */
 
-import { fetchHtmlViaProxy, sanitizeArticleHtml } from './rss-fetcher.js';
+import { fetchHtmlViaProxy, sanitizeArticleHtml } from './rss-fetcher.js?v=20261217b';
 import { getFullTextCache, setFullTextCache } from './storage.js';
 
 const NEGATIVE_RE =
