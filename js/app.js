@@ -1330,6 +1330,7 @@ function handleExportOpml() {
 function applyAppearanceSettings() {
   const s = state.settings;
   document.documentElement.setAttribute('data-theme', s.theme || 'auto');
+  document.documentElement.setAttribute('data-reader-align', s.readerAlign || 'left');
   document.documentElement.style.setProperty(
     '--reader-font',
     s.fontFamily === 'serif' ? 'var(--font-serif)' : 'var(--font-ui)'
@@ -1345,6 +1346,9 @@ function applyAppearanceSettings() {
   });
   document.querySelectorAll('[data-font-val]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.fontVal === (s.fontFamily || 'sans'));
+  });
+  document.querySelectorAll('[data-align-val]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.alignVal === (s.readerAlign || 'left'));
   });
 }
 
@@ -1770,6 +1774,14 @@ function bindEvents() {
   document.querySelectorAll('[data-font-val]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.settings.fontFamily = btn.dataset.fontVal;
+      saveSettings(state.settings);
+      applyAppearanceSettings();
+    });
+  });
+
+  document.querySelectorAll('[data-align-val]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.settings.readerAlign = btn.dataset.alignVal;
       saveSettings(state.settings);
       applyAppearanceSettings();
     });

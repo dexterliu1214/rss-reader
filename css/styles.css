@@ -1317,11 +1317,15 @@ kbd {
 .reader-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 32px 28px 64px;
+  padding: 32px 36px 64px;
 }
 
 .article-container {
   max-width: 720px;
+  margin: 0;
+}
+
+:root[data-reader-align="center"] .article-container {
   margin: 0 auto;
 }
 

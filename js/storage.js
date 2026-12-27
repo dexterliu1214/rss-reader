@@ -19,6 +19,7 @@ export const DEFAULT_SETTINGS = {
   fontFamily: 'sans', // 'sans' | 'serif'
   fontSize: 17, // 14..22
   lineHeight: 1.8, // 1.5..2.1
+  readerAlign: 'left', // 'left' | 'center'
   sidebarWidth: 256, // 180..440
   listWidth: 360, // 240..640
   sidebarCollapsed: false,
